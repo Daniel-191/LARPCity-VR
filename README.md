@@ -1,123 +1,94 @@
-<h1 align="center">LarpCity Rift S VR</h1>
+<h1 align="center">LARPCity VR</h1>
 
-<p align="center"><strong>Work in progress: adding Oculus Rift S VR support to LarpCity (offline free roam).</strong><br>
-First target: sit in a parked car, look around in real 3D, and keep steering independently of your head.</p>
+<p align="center"><strong>Head-tracked LarpCity free roam on the Oculus Rift S</strong></p>
 
-<p align="center"><a href="#what-you-can-try-today">Try it</a> · <a href="#install">Install</a> · <a href="#controls">Controls</a> · <a href="docs/ROADMAP.md">Roadmap</a> · <a href="docs/DEVELOPMENT.md">Develop</a></p>
+<p align="center">
+  <a href="#current-status">Current status</a> ·
+  <a href="#try-the-demos">Try the demos</a> ·
+  <a href="#gameplay-captures">Gameplay</a> ·
+  <a href="docs/ROADMAP.md">Roadmap</a>
+</p>
 
-> [!IMPORTANT]
-> **Can I play LarpCity in VR yet? Not yet.** The VR side (headset, tracking, stereo camera) is built. The game side is not: LarpCity's runner has no VR support, and we're still finding the right camera to patch. See the **[Roadmap](docs/ROADMAP.md)** for progress and what's next.
+![Third-person LarpCity gameplay showing a sports car on a sunlit, tree-lined street](docs/media/free-roam-driving.jpg)
 
-## Progress
+## Current status
 
-| | Step | Status |
-| --- | --- | --- |
-| ✅ | Stereo cockpit camera maths + browser demo | Done |
-| ✅ | Standalone VR cockpit app (OpenXR) | Built, passes simulated tests |
-| ✅ | Confirm it on a real Rift S | Tracking and stereo depth confirmed (9 Dec 2026) |
-| ✅ | Read the game's camera (VISE sampler) | Position, rotation and FOV sampled in free roam |
-| 🔴 | Find and move the game's real scene camera | **Current blocker** |
-| ⬜ | Game image in the headset → real stereo → comfort → one-click install | Planned |
+**The game runs on a floating 2D screen inside the Rift S.** Turn your head and the in-game camera looks around. The experiment has been tested in offline free roam on Windows.
 
-## What you can try today
+| Feature | Where it stands |
+| --- | --- |
+| Head tracking | Looking left, right, up or down turns the game's camera. In third person, the camera still orbits the character. |
+| Gameplay controls | Use keyboard and mouse. Rift S Touch controllers are unsupported for gameplay. |
+| 3D depth and leaning | The game sends the same picture to both eyes. Stereo depth and leaning around the cockpit are still in development. |
+| Availability | The in-game prototype requires a custom runner build. The browser demo and headset checks are ready to try from this repo. |
 
-| | What | Needs a headset? |
-| --- | --- | --- |
-| 1 | **Browser demo:** walk to a car, drive, look over your shoulder | No |
-| 2 | **Headset check:** confirm your Rift S works with OpenXR | Yes |
-| 3 | **VR cockpit:** sit in a simple wireframe car in VR | Yes |
+**Next milestone is stereo depth.** The first test is to lean in the driver's seat and see the dashboard shift against the street outside. [Follow the roadmap](docs/ROADMAP.md).
 
-None of these touch your game or LarpCity install.
+## Try the demos
 
-## Install
+[**Download the ZIP**](https://github.com/Daniel-191/LARPCity-VR/archive/refs/heads/main.zip), extract it, then open the `Play` folder. The demos use their own test scenes and work without a LarpCity installation.
 
-### Requirements
-- Windows 10/11 (64-bit)
-- For VR: an **Oculus Rift S** and the **Meta Quest Link / Oculus PC app**
-- For the browser demo: any modern browser (Chrome, Edge, Firefox)
+### Without a headset
 
-### Step 1: Download
-1. On GitHub, click the green **Code** button, then **Download ZIP**.
-2. Right-click the ZIP, choose **Extract All…**, and pick a normal folder (e.g. `Documents\LARPCity-VR`). Don't run it from inside the ZIP.
-3. Open the extracted folder, then the **`Play`** folder. Everything you need is in there.
+Open [`Play/Free-Roam.html`](Play/Free-Roam.html) from the extracted folder. Walk to the orange car's driver door and press **E** to get in.
 
-### Step 2a: Browser demo (no headset)
-1. Double-click **`Play/Free-Roam.html`**. It opens in your browser and works offline.
-2. Walk (**W**) to the orange car's driver door and press **E** to get in.
-3. Reverse with **S**, drag the mouse to look over your shoulder, brake with **Space**, then **E** to get out.
+| Action | Controls |
+| --- | --- |
+| Walk or drive | **W A S D** |
+| Look around | Drag the mouse or use the **arrow keys** |
+| Enter or exit the car | **E** by the driver's door, or while stopped |
+| Brake | **Space** |
+| Lean or recenter | **J / L** to lean, **R** to recenter |
 
-Also try **`Play/Cockpit-Replay.html`**: it shows the left and right eye images side by side for different head positions.
+Open [`Play/Cockpit-Replay.html`](Play/Cockpit-Replay.html) to compare the left and right eye views as the driver's head moves.
 
-### Step 2b: Set up the Rift S (one time)
-1. Plug in the Rift S and open the **Meta Quest Link** (Oculus) app. Wait until it shows the headset as connected.
-2. In that app go to **Settings → General → OpenXR Runtime** and click **Set Oculus as active**.
-3. Put the headset on once so it wakes up.
+### With a Rift S
 
-### Step 3: Check the headset
-Double-click **`Play/Check-Rift-S.cmd`**. A window lists your headset and saves `rift-report.txt` in the `Play` folder.
-Double-click **`Play/Try-Stereo-Cubes.cmd`** for a quick test scene of floating cubes. Close it before starting anything else in VR.
+1. On 64-bit Windows 10 or 11, connect the Rift S and open the **Meta Quest Link** (Oculus) PC app. In **Settings → General**, set Oculus as the active **OpenXR Runtime**.
+2. Run [`Play/Check-Rift-S.cmd`](Play/Check-Rift-S.cmd) to confirm the runtime sees your headset. It saves its results as `Play/rift-report.txt`.
+3. Run [`Play/Try-Stereo-Cubes.cmd`](Play/Try-Stereo-Cubes.cmd) to check tracking in a simple scene, then close it.
+4. Run [`Play/Run-VR-Cockpit.cmd`](Play/Run-VR-Cockpit.cmd). Lean sideways and watch the orange cross shift against the far blue post. With the console focused, press **R** to recenter or **Q** to quit.
 
-### Step 4: VR cockpit
-Sit facing forward and double-click **`Play/Run-VR-Cockpit.cmd`**. Keep the black console window focused for the keyboard.
-- Look through the orange windscreen at the blue road markers.
-- Find the small orange cross just up and right of centre, lined up with the top of the far blue post. Lean sideways: the cross should split away from the post (that's depth working).
-- **R** recenters your seat, **S** saves the left-eye picture as `cockpit-left-eye.bmp`, **Q** quits. The console prints frames drawn and your eye position once a second.
+If the check reports that the runtime is unavailable (`-51`), make sure the Meta app is running and Oculus is set as the active OpenXR runtime. You can share the result through the [hardware test form](https://github.com/Daniel-191/LARPCity-VR/issues/new?template=headset_test.yml).
 
-> [!TIP]
-> **Something wrong?** If the console says the runtime is unavailable (`-51`), the Oculus app isn't running or isn't the active OpenXR runtime (see Step 2b). If Windows SmartScreen blocks a `.cmd` file, click **More info → Run anyway**. Still stuck? Open a [bug report](https://github.com/Daniel-191/LARPCity-VR/issues/new/choose).
+## Gameplay captures
+
+These screenshots show the desktop game feed from offline free roam. The GIF is a short time-lapse assembled from consecutive captures of traffic passing a parked van.
+
+<p align="center">
+  <a href="docs/media/free-roam-on-foot.jpg"><img src="docs/media/free-roam-on-foot.jpg" width="48%" alt="Player on foot beside several vehicles at a city intersection"></a>
+  <a href="docs/media/free-roam-traffic.gif"><img src="docs/media/free-roam-traffic.gif" width="48%" alt="Three-second time-lapse of traffic passing a parked white van in LarpCity"></a>
+</p>
+
+## Build the in-game prototype
+
+The Rift S integration uses an experimental build of the separate LarpCity runner. The tested setup used LarpCity v1.2.4 with an NVIDIA GPU. Build instructions, settings and test results are available here.
+
+- [Build the patched runner](runner/patches/README.md)
+- [Use the tested headset settings](runner/vr.example.txt)
+- [Read the in-game test results and setup notes](docs/research/runner-findings.md#headset-result-9-december-2026)
 
 <details>
-<summary><strong>Advanced: in-game camera sampler (VISE)</strong></summary>
+<summary>Sample the game camera with VISE</summary>
 
-For testers who already run LarpCity with **VISE v0.3.1** (game profile 1.0.2.1).
-
-1. Copy [`vise/rifts_camera.luau`](vise/rifts_camera.luau) into the `scripts` folder next to your runner's `larp.exe`, usually `%LOCALAPPDATA%\CNF-Larp-Community\bin\scripts\`.
-2. Park in free roam. Press **F4** or **Insert** and open **Extensions & Custom Menus → Rift S VR 0.2 → Sample game camera**. The **Turn camera 90 deg, then sample** and **Tilt camera down, then sample** actions move the gameplay camera before taking a reading.
-3. Results appear in `vise.log` next to `larp.exe`. To uninstall, delete `rifts_camera.luau` and restart.
+1. With VISE v0.3.1 and game profile 1.0.2.1, copy [`vise/rifts_camera.luau`](vise/rifts_camera.luau) into the `scripts` folder next to `larp.exe`.
+2. Park in free roam. Press **F4** or **Insert** and choose **Extensions & Custom Menus → Rift S VR 0.2 → Sample game camera**. The turn and tilt actions move the camera before taking a reading.
+3. Check `vise.log` next to `larp.exe`. To remove the sampler, delete `rifts_camera.luau` and restart the game.
 
 </details>
 
-## Controls
+## Contribute
 
-**Browser demo**
+Have a Rift S? Run the headset check and share your results. Remove personal paths and usernames from logs before posting. [Hardware test form](https://github.com/Daniel-191/LARPCity-VR/issues/new?template=headset_test.yml) · [Report a bug](https://github.com/Daniel-191/LARPCity-VR/issues/new?template=bug_report.yml).
 
-| Key | On foot | In the driver's seat |
-| --- | --- | --- |
-| **W / S** | Walk forward / back | Accelerate / brake, then reverse |
-| **A / D** | Step left / right | Steer left / right |
-| **Mouse drag** or **arrows** | Look around | Look around (steering not affected) |
-| **J / L** | — | Lean left / right |
-| **E** | Get in (near driver's door) | Get out (when stopped) |
-| **Space** | — | Brake |
-| **R** | Level the view | Recenter |
-| **Stereo** button | Show left/right eye views | Show left/right eye views |
+For code and documentation contributions, see the [contributing guide](CONTRIBUTING.md) and [development guide](docs/DEVELOPMENT.md). Report security issues privately using [SECURITY.md](SECURITY.md).
 
-**VR cockpit:** **R** recenter, **Q** quit.
+## Credits and licence
 
-## What's in this folder
+LARPCity VR is an independent community project. Game and runner files are obtained separately. Keep game binaries, extracted assets, keys and firmware out of contributions.
 
-| Folder | What it is |
-| --- | --- |
-| **`Play/`** | **Start here.** Demos and headset launchers |
-| `docs/` | [Roadmap](docs/ROADMAP.md), [development guide](docs/DEVELOPMENT.md), [runner research](docs/research/runner-findings.md) |
-| `bin/` | Prebuilt programs used by `Play/` |
-| `src/`, `desktop/`, `vise/` | Source code: camera maths + VR app, browser demo, in-game sampler |
-| `runner/` | Tools and experimental patches for the LarpCity runner |
-| `scripts/`, `tests/`, `vendor/` | Build scripts, tests, OpenXR SDK files |
+- Project code is licensed under the [GNU GPL v3.0](LICENSE).
+- The bundled OpenXR headers, loader and Khronos sample use the [OpenXR SDK licence](vendor/share/doc/openxr/LICENSE).
+- The optional camera sampler uses the menu bridge from your own [VISE v0.3.1](https://github.com/letilav0/VISE/tree/v0.3.1) installation.
 
-## Contributing
-
-Hardware test reports are the most useful thing right now. Use the *Hardware test report* issue form. For code, read [CONTRIBUTING.md](CONTRIBUTING.md) and the [development guide](docs/DEVELOPMENT.md).
-
-## Legal
-
-> [!WARNING]
-> **Never commit or share game or platform files here**: no executables, extracted assets, audio, maps, keys, firmware, or bypass instructions. Share version numbers and log lines instead.
-
-This repository contains **no GTA VI game files** and does not distribute the LarpCity runner. It's an independent community project with no affiliation with or endorsement from Rockstar Games, Take-Two Interactive, Meta, Khronos or the VISE maintainers. Product names only identify the software and hardware involved.
-
-- Our code: [GNU GPL v3.0](LICENSE).
-- [Khronos OpenXR 1.1.43](https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/tag/release-1.1.43): headers, Windows loader and the `hello_xr` sample, under their [bundled licence](vendor/share/doc/openxr/LICENSE).
-- [VISE v0.3.1](https://github.com/letilav0/VISE/tree/v0.3.1): the sampler uses the menu bridge from your own VISE install.
-
-Rights concerns: open an issue naming the file path (no personal details or proprietary evidence), or use [GitHub's DMCA process](https://docs.github.com/en/site-policy/content-removal-policies/dmca-takedown-policy). Security issues: see [SECURITY.md](SECURITY.md).
+For rights concerns, see [GitHub's takedown process](https://docs.github.com/en/site-policy/content-removal-policies/dmca-takedown-policy).
