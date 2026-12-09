@@ -44,7 +44,7 @@ What exists today:
 
 - [x] Start the **Meta Quest Link / Oculus** PC app with the Rift S connected, Oculus set as the active OpenXR runtime.
 - [x] Run `Play/Check-Rift-S.cmd`. **Passed on 9 Dec 2026:** runtime `Oculus`, headset `Oculus Rift S`, position + orientation tracking, recommended eye texture 1648×1776.
-- [ ] Run `Play/Try-Stereo-Cubes.cmd`. Expect floating cubes that stay put as you move.
+- [x] Run `Play/Try-Stereo-Cubes.cmd`. **Passed on 9 Dec 2026:** cubes render in the Rift S and stay put as you move.
 - [ ] Run `Play/Run-VR-Cockpit.cmd`. Lean sideways: the wheel should slide against the blue road markers. Press **R** to recenter.
 - [ ] File a *Hardware test report* issue with the results.
 
