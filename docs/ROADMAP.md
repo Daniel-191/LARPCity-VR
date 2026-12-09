@@ -66,7 +66,8 @@ What exists today:
 **Why:** our eye-offset patch moved camera records the renderer doesn't actually draw from. We need the matrix the scene pass really reads. Details: [research/runner-findings.md](research/runner-findings.md).
 
 - [x] Write a **read-only** memory scanner that lists camera and view matrices at the sampled position. [`runner/camscan`](../runner/camscan/README.md) passed its fixture tests and found 1,548 candidates on its first live scan.
-- [ ] Re-sample after moving the camera; keep only matrices that followed it.
+- [x] Re-sample after moving the camera and keep the matrices that followed it. The [parked-car run](research/runner-findings.md#parked-car-follow-run-and-camera-writer) narrowed 1,411 matches to 518 across two turns and a tilt.
+- [x] Map a title-image camera candidate to a writer. The game fills the matrix at RVA `0x84DCE40` from a viewport's +0xC0 field and has two identified downstream copies.
 - [ ] Check the candidates in the runner source: the camera struct the game fills before rendering, or the GPU constant buffer `larp_gpu` uploads.
 - [ ] Retarget the eye-offset patch to the best candidate (new patch `0005`).
 - [ ] Capture at `+0.032` and `-0.032` m with the car parked.

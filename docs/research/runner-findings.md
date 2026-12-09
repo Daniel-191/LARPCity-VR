@@ -78,6 +78,33 @@ In runner commit `00af3db`, the known viewport record has its camera at +0xC0 (`
 
 The sampled addresses were outside the title image range reported for this build and session (base 0x7FFE807D0000, size 184995840 bytes). A private allocation alone does not identify its allocator or writer. The driver recorded a subsequent 90.1° yaw change, then its log ended before the first follow result. The game restarted, invalidating the saved addresses. The first pass establishes camera copies in process memory. Identifying the writer and the copy consumed by the scene pass requires further evidence.
 
+## Parked-car follow run and camera writer
+
+The full driver completed on 9 December 2026 with the official runner, game build 1.0.2.1 and the default 0.15 m tolerance. The initial scan produced 1,411 matches. A 90.0° turn left 546, a downward tilt to −23.5° left 530, and a second 90.0° turn left 518. FOV stayed at 46.4°. Each move changed the sampled position as well as the orientation.
+
+| Final matches | Camera matrices | View matrices |
+| --- | ---: | ---: |
+| Private allocation | 155 | 280 |
+| Image-backed memory | 32 | 51 |
+
+All final matches had the row-major 4×4 layout. Four private camera candidates had a position error of 0.000 m and a forward error of 0.0° on −axis2 at the precision of the final report. Their offsets in the allocation starting at `0x100200000` were `+0x1DCA1880`, `+0x1DCA19B0`, `+0x1EC07BD0` and `+0x2FA20370`. These offsets identify examples from this run only. The first two sit 0x130 bytes apart.
+
+VISE reported title image base `0x7FFE807D0000` and size `0xB06D000`. Of the 83 image-backed matches, 82 fell inside the title image. Several matched the known viewport table in runner commit `00af3db` (`crates/larp-game/src/hooks.rs`). In slots 0–3, the camera at record +0xC0 tracked the live pose, as did a second camera at +0x1C0. The earlier frame-begin experiment and this scan observed those records at different times. Their ability to track the camera during free roam is established. Their role in the main scene draw is still open.
+
+**A writer for three title-image candidates.** Static inspection of the installed game executable identified this path. All addresses below are title-relative RVAs for build 1.0.2.1.
+
+| Candidate RVA | Code that fills it |
+| --- | --- |
+| `0x84DCE40` | Routine `0x97DB60` reads a 64-byte matrix from its second argument at +0xC0. It passes a stack copy and the destination to `0x9809F0` at call site `0x97F35B`. Stores at `0x980A59` and `0x980A5D` fill the two 32-byte halves. |
+| `0x84DD420` | Call site `0x980B68` copies 0x370 bytes from `0x84DCE40` to this record using `memcpy`. The camera occupies its first 64 bytes. |
+| `0x854FE90` | Call site `0x80D652` makes another 0x370-byte copy from `0x84DCE40` to this record. |
+
+The first record has an identified input and two downstream copies. The scan establishes that all three followed the parked camera. The static analysis identifies code capable of filling them. It does not establish which calls ran during the scan or which buffer the main scene read.
+
+**Gameplay sampler cross-check.** The installed VISE profile maps `GET_GAMEPLAY_CAM_COORD` to `0x3CD1E40`. Its helper reads a position field at object +0x1B0 through the pointer at image RVA `0x99FECE8`. A read-only lookup found no final candidate in the first 0x730 bytes starting at that object. The native can supply a reference pose independently of the matrix copies above.
+
+**Next check.** Trace which viewport supplies the second argument to `0x97DB60` on the world-rendering path. On the runner side, `crates/larp-gpu/src/draw.rs::root_view` resolves a title buffer address for a draw's root constant-buffer view. Correlating a world draw's bound range and matrix contents with the same frame's camera would distinguish the scene consumer from copies used by other passes.
+
 ## Experimental install on the target PC
 
 The official runner has since been restored (verified SHA-256 `81C91BD9CB52651537B29D1D1E05B83B15B553514357D7AD21EEED4DB2C8F897`). The following describes the earlier experimental installation:
