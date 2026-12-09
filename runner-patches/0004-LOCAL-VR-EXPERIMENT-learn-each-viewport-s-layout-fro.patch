@@ -1,0 +1,92 @@
+From 35997271ea9a3f7760b676c251b26ae353e0ec4e Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:49:21 +0000
+Subject: [PATCH 4/4] LOCAL VR EXPERIMENT: learn each viewport's layout from a
+ real camera only
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/larp/src/eyeoffset.rs | 43 +++++++++++++++++++++++++++++++-------
+ 1 file changed, 36 insertions(+), 7 deletions(-)
+
+diff --git a/apps/larp/src/eyeoffset.rs b/apps/larp/src/eyeoffset.rs
+index 84bd385..d4a2577 100644
+--- a/apps/larp/src/eyeoffset.rs
++++ b/apps/larp/src/eyeoffset.rs
+@@ -199,8 +199,16 @@ fn source() -> Option<&'static Source> {
+         .as_ref()
+ }
+ 
++/// A rigid camera that is not the identity and stands away from the
++/// world's origin: what an in-game camera looks like.
++pub fn real_camera(c: &M4) -> bool {
++    let away = (c[3][0] * c[3][0] + c[3][1] * c[3][1] + c[3][2] * c[3][2]).sqrt() > 1.0;
++    plausible_camera(c) && !is_identity(c) && away
++}
++
+ struct State {
+-    layout: Option<Vec<Found>>,
++    /// The derived matrices of each viewport, learnt from a real camera.
++    layouts: HashMap<usize, Vec<Found>>,
+     /// The position we last wrote into each viewport, so a viewport the
+     /// title did not refresh is not moved twice.
+     written: HashMap<usize, [f32; 3]>,
+@@ -214,7 +222,7 @@ pub fn after_refresh(viewports: &[usize], tick: Option<u32>) {
+     let Some(source) = source() else { return };
+     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+     let mut s = STATE
+-        .get_or_init(|| Mutex::new(State { layout: None, written: HashMap::new(), refreshes: 0, metres: 0.0 }))
++        .get_or_init(|| Mutex::new(State { layouts: HashMap::new(), written: HashMap::new(), refreshes: 0, metres: 0.0 }))
+         .lock()
+         .unwrap_or_else(|e| e.into_inner());
+     s.refreshes += 1;
+@@ -240,16 +248,30 @@ pub fn after_refresh(viewports: &[usize], tick: Option<u32>) {
+         // SAFETY: a live viewport of the title's, SIZE bytes, refreshed by
+         // the call that just returned on this thread.
+         let bytes = unsafe { std::slice::from_raw_parts_mut(address as *mut u8, SIZE) };
+-        if s.layout.is_none() {
++        // Each viewport is learnt on its own, and only from a real in-game
++        // camera: a loading screen's identity camera makes every identity
++        // matrix look like its view.
++        if !s.layouts.contains_key(&address) && s.refreshes % 30 == 1 && real_camera(&read(bytes, CAMERA)) {
+             if let Some(found) = classify(bytes) {
+-                tracing::warn!(
+-                    "VR EXPERIMENT: viewport layout at {address:#x}: camera +{CAMERA:#x}; derived {:?}",
++                let text = format!(
++                    "{:?}",
+                     found.iter().map(|f| format!("+{:#x} {:?}{}", f.offset, f.kind, if f.transposed { " (transposed)" } else { "" })).collect::<Vec<_>>()
+                 );
+-                s.layout = Some(found);
++                let cam = read(bytes, CAMERA);
++                tracing::warn!(
++                    "VR EXPERIMENT: viewport {address:#x} learnt at tick {}: camera +{CAMERA:#x} at ({:.1}, {:.1}, {:.1}); derived {text}",
++                    tick.map_or("unknown".into(), |t| t.to_string()),
++                    cam[3][0],
++                    cam[3][1],
++                    cam[3][2]
++                );
++                s.layouts.insert(address, found);
+             }
+         }
+-        let Some(layout) = s.layout.clone() else { continue };
++        let Some(layout) = s.layouts.get(&address).cloned() else { continue };
++        if !real_camera(&read(bytes, CAMERA)) {
++            continue;
++        }
+         if metres == 0.0 {
+             continue;
+         }
+@@ -333,6 +355,13 @@ mod tests {
+         assert_eq!(parse_offset("NaN"), 0.0);
+     }
+ 
++    #[test]
++    fn a_loading_screen_identity_is_not_a_real_camera() {
++        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
++        assert!(!real_camera(&identity));
++        assert!(real_camera(&camera()));
++    }
++
+     #[test]
+     fn rejects_a_non_camera() {
+         assert!(classify(&vec![0u8; SIZE]).is_none());

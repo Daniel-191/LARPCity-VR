@@ -1,0 +1,127 @@
+From 53fc4a2b16e620862ddd03255fa93e76c946d031 Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:41:21 +0000
+Subject: [PATCH 2/4] LOCAL VR EXPERIMENT: offset from LARP_EYE_OFFSET_FILE,
+ changeable while running
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/larp/src/eyeoffset.rs | 73 +++++++++++++++++++++++++++++++-------
+ 1 file changed, 60 insertions(+), 13 deletions(-)
+
+diff --git a/apps/larp/src/eyeoffset.rs b/apps/larp/src/eyeoffset.rs
+index a258f6f..742e04e 100644
+--- a/apps/larp/src/eyeoffset.rs
++++ b/apps/larp/src/eyeoffset.rs
+@@ -168,18 +168,35 @@ pub fn apply(bytes: &mut [u8], found: &[Found], metres: f32) -> [f32; 3] {
+     [moved[3][0], moved[3][1], moved[3][2]]
+ }
+ 
+-fn offset_m() -> Option<f32> {
+-    static OFFSET: OnceLock<Option<f32>> = OnceLock::new();
+-    *OFFSET.get_or_init(|| {
+-        let v = std::env::var("LARP_EYE_OFFSET_M").ok()?.trim().parse::<f32>().ok()?;
+-        if v.is_finite() && v.abs() <= 0.5 {
++/// Parses an offset in metres; anything else, or more than 0.5 m, is 0.
++pub fn parse_offset(text: &str) -> f32 {
++    match text.trim().parse::<f32>() {
++        Ok(v) if v.is_finite() && v.abs() <= 0.5 => v,
++        _ => 0.0,
++    }
++}
++
++/// Where the offset comes from: a fixed `LARP_EYE_OFFSET_M`, or the file
++/// `LARP_EYE_OFFSET_FILE` names, read again every 30 refreshes so it can be
++/// changed while the game runs. `None`: the experiment is off.
++enum Source {
++    Fixed(f32),
++    File(std::path::PathBuf),
++}
++
++fn source() -> Option<&'static Source> {
++    static SOURCE: OnceLock<Option<Source>> = OnceLock::new();
++    SOURCE
++        .get_or_init(|| {
++            if let Some(p) = std::env::var_os("LARP_EYE_OFFSET_FILE") {
++                tracing::warn!("VR EXPERIMENT: eye offset read from {}", std::path::Path::new(&p).display());
++                return Some(Source::File(p.into()));
++            }
++            let v = parse_offset(&std::env::var("LARP_EYE_OFFSET_M").ok()?);
+             tracing::warn!("VR EXPERIMENT: eye offset {v} m on the slot viewports (LARP_EYE_OFFSET_M)");
+-            Some(v)
+-        } else {
+-            tracing::warn!("VR EXPERIMENT: LARP_EYE_OFFSET_M={v} ignored (more than 0.5 m)");
+-            None
+-        }
+-    })
++            Some(Source::Fixed(v))
++        })
++        .as_ref()
+ }
+ 
+ struct State {
+@@ -188,18 +205,36 @@ struct State {
+     /// title did not refresh is not moved twice.
+     written: HashMap<usize, [f32; 3]>,
+     refreshes: u64,
++    metres: f32,
+ }
+ 
+ /// Called after the title refreshed the slot viewports. `viewports` are
+ /// their addresses (zero for none); `tick` is the game tick for the log.
+ pub fn after_refresh(viewports: &[usize], tick: Option<u32>) {
+-    let Some(metres) = offset_m() else { return };
++    let Some(source) = source() else { return };
+     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+     let mut s = STATE
+-        .get_or_init(|| Mutex::new(State { layout: None, written: HashMap::new(), refreshes: 0 }))
++        .get_or_init(|| Mutex::new(State { layout: None, written: HashMap::new(), refreshes: 0, metres: 0.0 }))
+         .lock()
+         .unwrap_or_else(|e| e.into_inner());
+     s.refreshes += 1;
++    let metres = match source {
++        Source::Fixed(v) => *v,
++        Source::File(path) if s.refreshes % 30 == 1 => {
++            let v = std::fs::read_to_string(path).map(|t| parse_offset(&t)).unwrap_or(0.0);
++            if v != s.metres {
++                tracing::warn!(
++                    "VR EXPERIMENT: eye offset now {v} m (was {} m) at game tick {}",
++                    s.metres,
++                    tick.map_or("unknown".into(), |t| t.to_string())
++                );
++                s.written.clear();
++            }
++            v
++        }
++        Source::File(_) => s.metres,
++    };
++    s.metres = metres;
+     let mut moved = 0;
+     for &address in viewports.iter().filter(|&&a| a != 0) {
+         // SAFETY: a live viewport of the title's, SIZE bytes, refreshed by
+@@ -215,6 +250,9 @@ pub fn after_refresh(viewports: &[usize], tick: Option<u32>) {
+             }
+         }
+         let Some(layout) = s.layout.clone() else { continue };
++        if metres == 0.0 {
++            continue;
++        }
+         let now = read(bytes, CAMERA)[3];
+         if s.written.get(&address).is_some_and(|w| near(w[0], now[0]) && near(w[1], now[1]) && near(w[2], now[2])) {
+             continue;
+@@ -285,6 +323,15 @@ mod tests {
+         assert!((0..4).all(|i| (0..4).all(|j| near(p[i][j], projection()[i][j]))));
+     }
+ 
++    #[test]
++    fn parses_offsets_safely() {
++        assert_eq!(parse_offset(" 0.032\r\n"), 0.032);
++        assert_eq!(parse_offset("-0.032"), -0.032);
++        assert_eq!(parse_offset("5"), 0.0);
++        assert_eq!(parse_offset("nope"), 0.0);
++        assert_eq!(parse_offset("NaN"), 0.0);
++    }
++
+     #[test]
+     fn rejects_a_non_camera() {
+         assert!(classify(&vec![0u8; SIZE]).is_none());
