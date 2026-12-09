@@ -14,7 +14,7 @@ First target: sit in a parked car, look around in real 3D, and keep steering ind
 | --- | --- | --- |
 | ✅ | Stereo cockpit camera maths + browser demo | Done |
 | ✅ | Standalone VR cockpit app (OpenXR) | Built, passes simulated tests |
-| 🔶 | Confirm it on a real Rift S | Headset detected ✅, VR cockpit test pending |
+| ✅ | Confirm it on a real Rift S | Tracking and stereo depth confirmed (9 Dec 2026) |
 | 🔶 | Read the game's camera (VISE sampler) | Written, needs in-game test |
 | 🔴 | Find and move the game's real scene camera | **Current blocker** |
 | ⬜ | Game image in the headset → real stereo → comfort → one-click install | Planned |
@@ -60,8 +60,8 @@ Double-click **`Play/Try-Stereo-Cubes.cmd`** for a quick test scene of floating 
 ### Step 4: VR cockpit
 Sit facing forward and double-click **`Play/Run-VR-Cockpit.cmd`**. Keep the black console window focused for the keyboard.
 - Look through the orange windscreen at the blue road markers.
-- Lean sideways: the steering wheel should slide against the distant markers (that's depth working).
-- **R** recenters your seat, **Q** quits.
+- Find the small orange cross just up and right of centre, lined up with the top of the far blue post. Lean sideways: the cross should split away from the post (that's depth working).
+- **R** recenters your seat, **S** saves the left-eye picture as `cockpit-left-eye.bmp`, **Q** quits. The console prints frames drawn and your eye position once a second.
 
 > [!TIP]
 > **Something wrong?** If the console says the runtime is unavailable (`-51`), the Oculus app isn't running or isn't the active OpenXR runtime (see Step 2b). If Windows SmartScreen blocks a `.cmd` file, click **More info → Run anyway**. Still stuck? Open a [bug report](https://github.com/Daniel-191/LARPCity-VR/issues/new/choose).

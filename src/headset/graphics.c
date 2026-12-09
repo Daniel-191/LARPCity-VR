@@ -131,6 +131,10 @@ int draw_scene(void *ptr,int eye,uint32_t image,const EyeCamera *camera) {
     for(int z=-4;z>=-40;z-=4)line(&l,(XrVector3f){-4,-1,z},(XrVector3f){4,-1,z},road);
     line(&l,(XrVector3f){1,-1,-8},(XrVector3f){1,1,-8},road);
     line(&l,(XrVector3f){.5f,1,-8},(XrVector3f){1.5f,1,-8},road);
+    /* Depth target: a small cross 0.6 m ahead, on the line from the seat to the top of
+       the post 8 m away. From the recentered seat they overlap; any lean splits them. */
+    line(&l,(XrVector3f){.045f,.075f,-.6f},(XrVector3f){.105f,.075f,-.6f},dash);
+    line(&l,(XrVector3f){.075f,.045f,-.6f},(XrVector3f){.075f,.105f,-.6f},dash);
     ID3D11DeviceContext *ctx=c->context;
     ID3D11RenderTargetView *target=c->targets[eye][image];
     const float clear[]={.018f,.035f,.055f,1};

@@ -8,7 +8,7 @@ This page is the full plan. Each phase says **why** it matters, **what to do**, 
 
 ```
 Phase 0  Foundations                 ██████████  done
-Phase 1  Prove the headset works     █████░░░░░  Rift S detected; cockpit test in headset pending
+Phase 1  Prove the headset works     ██████████  done: tracking and stereo depth confirmed
 Phase 2  Read the game camera        ████░░░░░░  sampler written, not run in game yet
 Phase 3  Find the real scene camera  ██░░░░░░░░  ◀ CURRENT BLOCKER
 Phase 4  Game picture in the headset ░░░░░░░░░░
@@ -38,14 +38,14 @@ What exists today:
 
 ---
 
-## Phase 1 – Prove the headset works 🔶
+## Phase 1 – Prove the headset works ✅
 
 **Why:** everything later assumes the Rift S runs OpenXR apps on this PC.
 
 - [x] Start the **Meta Quest Link / Oculus** PC app with the Rift S connected, Oculus set as the active OpenXR runtime.
 - [x] Run `Play/Check-Rift-S.cmd`. **Passed on 9 Dec 2026:** runtime `Oculus`, headset `Oculus Rift S`, position + orientation tracking, recommended eye texture 1648×1776.
 - [x] Run `Play/Try-Stereo-Cubes.cmd`. **Passed on 9 Dec 2026:** cubes render in the Rift S and stay put as you move.
-- [ ] Run `Play/Run-VR-Cockpit.cmd`. Lean sideways: the wheel should slide against the blue road markers. Press **R** to recenter.
+- [x] Run `Play/Run-VR-Cockpit.cmd`. **Passed on 9 Dec 2026:** 80 fps, the cockpit stays fixed in the room, and leaning splits the near orange cross from the far post. (The thin wheel circle alone was too hard to judge, so the cross was added as a clear depth target.)
 - [ ] File a *Hardware test report* issue with the results.
 
 **Done when:** the VR cockpit renders in the Rift S with correct head tracking and depth.
