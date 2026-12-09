@@ -164,6 +164,21 @@ Results with the car parked, captures at 1920×1080, horizontal shift measured a
 2. Check the passes that do not go through this block (shadows, screen-space effects, reflections) for one-eye artefacts.
 3. Feed the headset's head pose into the block's rotation the same way.
 
+## Headset: result (9 December 2026)
+
+Patch `0010` (runner branch `vr/phase4-headset`, commit `15480e5`) adds `crates/larp-gpu/src/vr.rs` and `crates/larp-gpu/xr/xrbridge.c`:
+- **Session:** a thread of its own loads `openxr_loader.dll` from beside `larp.exe`, makes an instance with `XR_KHR_D3D12_enable`, checks the runtime's adapter LUID against the game's device, and makes the session on that device with a direct queue of its own. Any failure is logged and retried every 5 s.
+- **Picture:** `Host::present` copies the finished picture (HUD included) into one of three textures of ours. The VR thread copies the newest into the swapchain image, with its queue waiting on the game's graphics fence value from that present, and shows it as one quad layer.
+- **Settings:** `LARP_VR_FILE` (`vr-experimentr.txt`), read about twice a second: `vr`, `screen = room|head|frame`, `distance`, `width = auto|fit|<m>`, `height`, `look`, `yaw`/`pitch`/`roll` scales, `recenter`, `srgb`.
+- **Standalone check:** `xr/bridge_check.c` runs the bridge against the real runtime without the game: Oculus 1.208.0, Oculus Rift S, same adapter. The runtime offers swapchain formats 28 29 87 91 93 10 26 55 45 40 20 (no R10G10B10A2).
+
+In game (game picture 3840×2160, format 28, swapchain format 29, then 28):
+- The session ran at the Rift S's 80 fps: about 800 headset frames per 10 s, with the game supplying 30–60 new pictures a second; 0 frames skipped once tracking settled. The session pauses when the headset is taken off and resumes on its own.
+- **The floating screen works and stays put in the room.** The game ran normally.
+- **Colour:** with the sRGB swapchain the picture looked bland next to the monitor; with the linear one, a bit better but too bright. A plain copy cannot fix this; a colour pass with live controls is next.
+- **Head look by turning the per-view block (`camfind::look_block`) failed.** The turn reached the game (about 1,400 blocks turned a second; logged yaw −34.9°, pitch 4.6°), and the main scenery followed the head. But the capture shows a black sky over most of the picture, smeared and doubled building windows (the temporal anti-aliasing reprojects with the unturned camera), and scenery missing where the game's own culling did not expect the camera to look. It also coincided with 31 `larp_gpu::regions` errors ("title memory read inside a buffer the GPU owns"). With `look = off` the picture recovered at once.
+- **Conclusion:** the per-view block is fine for small eye shifts but not for turning the camera. Head look has to turn the game's own camera, before the game derives its sky, culling and history from it.
+
 ## Experimental install on the target PC
 
 The official runner has since been restored (verified SHA-256 `81C91BD9CB52651537B29D1D1E05B83B15B553514357D7AD21EEED4DB2C8F897`). The following describes the earlier experimental installation:

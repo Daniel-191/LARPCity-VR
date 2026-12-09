@@ -79,11 +79,12 @@ What exists today:
 
 **Why:** get *something* into the Rift S early, even flat, to work on tracking, pacing and comfort in parallel with stereo.
 
-- [ ] In the runner fork, start an OpenXR session using the game's D3D12 device (`XR_KHR_D3D12_enable`; the Oculus runtime supports it).
-- [ ] At `Host::present` (`crates/larp-gpu/src/host.rs`), copy the frame into an OpenXR swapchain beside the normal window copy.
-- [ ] Show it first as a large floating screen (quad layer). It's comfortable and needs no camera hook.
-- [ ] Then feed headset rotation into the game camera (Phase 3 hook) so looking around works.
-- [ ] Reuse `src/headset/frame.c`'s logic (same predicted display time for both eyes, skip frames on invalid poses), ported to Rust.
+- [x] In the runner fork, start an OpenXR session using the game's D3D12 device (`XR_KHR_D3D12_enable`). Patch `0010`: a C bridge with the loader loaded at run time, retried every 5 s, the game unaffected on failure.
+- [x] At `Host::present` (`crates/larp-gpu/src/host.rs`), copy the frame into an OpenXR swapchain beside the normal window copy (via three textures of our own and a queue of our own, behind the game's graphics fence).
+- [x] Show it first as a large floating screen (quad layer). **Passed on 9 Dec 2026:** the game shows in the Rift S at 80 fps, the screen stays put in the room, the game runs normally. Settings (screen placement, size, distance, colour) are read live from `vr.txt`.
+- [ ] **Colour:** the picture looks bland with an sRGB swapchain and too bright with a linear one. Add a small colour pass with live brightness, contrast and saturation.
+- [ ] Feed headset rotation into the game camera so looking around works. **Turning the GPU per-view block failed:** black sky, smeared buildings (temporal anti-aliasing), missing scenery (culling), because only the world shaders saw the turn. Next: turn the game's own camera, the one its controls move, so every pass agrees.
+- [x] Reuse `src/headset/frame.c`'s logic (one predicted display time, no new head turn from untracked poses), ported to Rust.
 
 **Done when:** the game shows in the headset and head look turns the in-game view.
 
