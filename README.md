@@ -1,192 +1,90 @@
+<h1 align="center">LarpCity Rift S VR</h1>
 
-# LARPCity VR
+<p align="center"><strong>An experimental seated VR camera for offline free roam in Grand Theft Auto VI.</strong><br>
+Built around one driving test: reverse the car, look over your shoulder, and keep steering independently.</p>
 
-An experimental virtual reality modification for LARPCity (TARP Community Port), designed to bring a fully immersive VR experience to GTA VI using VISE and OpenXR.
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#controls">Controls</a> · <a href="#rift-s-and-vise">Rift S and VISE</a> · <a href="#development">Development</a> · <a href="#distribution-and-rights">Distribution and rights</a></p>
 
-## Overview
+> [!IMPORTANT]
+> **v0.3.0 is a playable desktop prototype.** You can walk, drive and preview stereo in a standalone practice yard. Rendering the game world into the Rift S is the next integration milestone. The project targets offline free roam only. Story missions and online play are outside its scope.
 
-LARPCity VR aims to provide native virtual reality gameplay, allowing players to explore the open world, drive vehicles and interact with their surroundings using a VR headset.
+## Quick start
 
-The project is primarily being developed for the Oculus Rift S, with potential support for additional OpenXR-compatible headsets in the future.
+1. Download the repository using **Code → Download ZIP** and extract it, or clone it locally.
+2. Open **[Free-Roam.html](Free-Roam.html)** from the extracted folder in a desktop browser. The prototype runs offline and includes its camera code. You can leave the headset unplugged.
+3. Walk forward to the orange car’s driver-side door and press **E**. Reverse with **S**, drag to look over your shoulder, then brake with **Space**. Once stopped, press **E** to step out beside the car.
 
-The focus is entirely on offline free-roam gameplay. Story mode support is not planned.
+For a closer look at the camera geometry, open **[Cockpit-Replay.html](Cockpit-Replay.html)** locally. Switch between *Neutral* and *Lean left* and compare the dashboard pillar against the distant sign in each eye.
 
-## Planned Features
+## Controls
 
-### Virtual Reality
-- Full 6DoF head tracking
-- Stereoscopic rendering
-- Independent head and body movement
-- Adjustable VR field of view
-- Headset recentering
-- Adjustable player height
-- VR comfort settings
+| Action | On foot | In the driver’s seat |
+| --- | --- | --- |
+| **W / S** | Walk forward / backward | Accelerate / slow down, then reverse |
+| **A / D** | Step left / right | Steer left / right |
+| **Drag or arrow keys** | Look around | Look independently of steering |
+| **J / L** | — | Lean left / right |
+| **E** | Enter near the driver’s door | Exit once stopped |
+| **Space** | — | Brake |
+| **R** | Level the view | Recenter head-look and lean |
+| **Stereo** | Toggle side-by-side views | Toggle side-by-side views |
 
-### Vehicle Gameplay
-- Immersive first-person driving
-- Independent head movement inside vehicles
-- Ability to look around vehicle interiors
-- Physical steering using motion controllers
-- VR vehicle interactions
+## Rift S and VISE
 
-### Player Gameplay
-- First-person VR exploration
-- Motion controller support
-- Physical weapon aiming
-- VR-compatible movement
-- Interactive environments
-- VR-compatible menus and HUD
+| Component | What it does today | Verification |
+| --- | --- | --- |
+| Desktop free roam | Uses the C cockpit camera, compiled to WebAssembly, to calculate both eye views | Walk, enter, reverse, look, stop and exit tested in Chromium |
+| Windows x64 headset probe | Reports the active OpenXR runtime, headset name and recommended eye texture sizes | Cross-compiled. Physical Rift S test pending |
+| VISE camera sampler | Reads game camera position, rotation and field of view on demand | Validated against VISE v0.3.1 and game profile 1.0.2.1. Live runner test pending |
+| In-game VR | Planned first scene is the view from a parked car | Requires a verified way to render both eyes at the same simulation time |
 
-### Configuration
-- Integrated VISE settings menu
-- Adjustable tracking sensitivity
-- VR enable/disable toggle
-- Debugging and diagnostic tools
-- Performance optimisation settings
+<details>
+<summary><strong>Run the Windows headset checks</strong></summary>
 
-## Development Progress
+1. Connect the Rift S and confirm the Meta/Oculus PC software reports it ready.
+2. Run [Check-Rift-S.cmd](Check-Rift-S.cmd) from the extracted folder. It writes `rift-report.txt` beside the script. If your runner uses a custom location, drag its `bin` folder onto the script.
+3. Run [Try-Stereo-Cubes.cmd](Try-Stereo-Cubes.cmd) for a standalone tracked scene using Khronos’s `hello_xr` sample. Close the sample before launching another VR application.
 
-- [x] Initial project structure
-- [x] OpenXR headset detection probe
-- [x] Standalone stereoscopic rendering test
-- [x] Initial VISE camera integration script
-- [x] Parked vehicle camera logic
-- [x] Simulated head tracking and recentering
-- [ ] Live in-game headset tracking
-- [ ] Native in-game stereoscopic rendering
-- [ ] Motion controller integration
-- [ ] Full VR gameplay
+</details>
 
-Completed items represent initial implementation, not verified in-game functionality.
+<details>
+<summary><strong>Install or remove the VISE camera sampler</strong></summary>
 
-## Compatibility
+The sampler targets **VISE v0.3.1** with **game profile 1.0.2.1**. It expects the existing VISE helper at `scripts/lib/menu_bridge.luau`.
 
-| Component | Target |
-|---|---|
-| Game | GTA VI |
-| Community Port | LARPCity / TARP |
-| Modding Framework | VISE |
-| VR Runtime | OpenXR |
-| Primary Headset | Oculus Rift S |
-| Operating System | Windows |
-| Game Mode | Offline / Free Roam |
+1. Copy [rifts_camera.luau](vise/rifts_camera.luau) into the `scripts` folder beside your runner’s `larp.exe`. The default project layout uses `%LOCALAPPDATA%\CNF-Larp-Community\bin\scripts\`.
+2. In free roam, select **Extensions & Custom Menus → Rift S VR 0.1 → Sample game camera**. Turn the game camera and select it again. The sampler retains its original **0.1** menu label.
+3. Compare the two yaw readings. Full samples appear in `vise.log` beside the runner. To uninstall, remove `rifts_camera.luau` and restart the runner.
 
-Additional VR headsets may be supported in future releases.
+</details>
 
-## Development Roadmap
+## Development
 
-### Phase 1 — VR Foundation
-Establish headset communication, camera manipulation, tracking and diagnostic tools.
+The [cockpit camera](src/cockpit.c) takes a vehicle seat pose and two OpenXR eye poses. Each eye keeps its own position and field of view when the driver turns or recenters. The [desktop simulation](desktop/simulation.js) owns vehicle movement separately, so a glance out the side window cannot change the steering input.
 
-### Phase 2 — VR Rendering
-Implement independent eye rendering, stereoscopic vision and in-game headset output.
+| Goal | From the repository root |
+| --- | --- |
+| Check the driving sequence and bundled camera | `node tests/desktop_test.cjs` |
+| Exercise browser controls with Playwright installed | `python tests/desktop_browser.py /path/to/chromium` |
+| Rebuild the standalone desktop page with Zig 0.13.0 | `python desktop/build.py /path/to/zig` |
+| Rebuild the Windows probe | Run `build.cmd` in an x64 Visual Studio Developer Command Prompt |
 
-### Phase 3 — Vehicle Integration
-Develop immersive driving, vehicle camera positioning and motion-controlled steering.
+**Roadmap.** First, confirm headset detection and in-game camera sampling on the target PC. Then verify that the runner can supply independent left- and right-eye images for one simulation frame. The first in-headset acceptance test is a parked car: lean towards the dashboard, check depth against a distant landmark, and turn your head while the steering stays centred.
 
-### Phase 4 — Player Integration
-Implement VR movement, physical aiming, motion controls and environmental interactions.
+## Distribution and rights
 
-### Phase 5 — User Interface
-Develop VR-compatible menus, HUD elements, configuration options and accessibility settings.
+> [!WARNING]
+> **Keep proprietary game and platform materials out of this repository.** This applies to commits, pull requests, release archives, issue attachments and download links. Do not submit game executables, extracted assets, audio, maps, decrypted packages, console firmware, keys, or instructions for bypassing access controls. Share a minimal reproduction, version numbers and relevant log lines instead.
 
-### Phase 6 — Optimisation
-Improve performance, reduce latency, resolve compatibility issues and prepare for public releases.
+The v0.3.0 project contains the prototype, its synthetic practice yard, diagnostic tools and the third-party OpenXR components listed below. It includes **no GTA VI game files** and does not distribute the LarpCity runner. Users are responsible for obtaining any separately required software through authorised channels and complying with its terms.
 
-## Installation
+This is an independent community project. Rockstar Games, Take-Two Interactive, Meta, Khronos and the VISE maintainers have no stated affiliation with or endorsement of it. Product and trademark names identify the intended software and hardware. Their use here grants no rights to the underlying games, brands or assets.
 
-Installation instructions will be provided once a playable experimental release becomes available.
+| Third-party component | Use and attribution |
+| --- | --- |
+| [Khronos OpenXR 1.1.43](https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/tag/release-1.1.43) | The distribution includes OpenXR headers, the Windows loader and import library, and the upstream `hello_xr` sample. Preserve the [bundled licence](vendor/share/doc/openxr/LICENSE) and notices when redistributing these components. |
+| [VISE v0.3.1](https://github.com/letilav0/VISE/tree/v0.3.1) | The Luau sampler uses the menu bridge supplied by the user’s VISE installation. Refer to the upstream project for its terms. |
 
-No game files are provided as part of this project. Users must independently obtain any required software through lawful means.
+The bundled OpenXR licence applies to its covered components. This repository does not currently specify a separate licence for the project’s original code.
 
-## Dependencies
-
-- LARPCity / TARP Community Port
-- [VISE](https://github.com/letilav0/VISE)
-- OpenXR Runtime
-- Compatible VR headset
-
-Third-party dependencies are subject to their respective licences and terms of use.
-
-## Contributing
-
-Contributions, technical research, bug reports and suggestions are welcome.
-
-Please use the GitHub Issues section to report problems or request features.
-
-Contributors must not upload:
-
-- Copyrighted or proprietary game files.
-- Leaked source code or development materials.
-- Proprietary game assets or binaries.
-- Unauthorised third-party code.
-- DRM or copy protection circumvention tools.
-- Links to pirated or unauthorised game downloads.
-
-All contributions must be independently developed or appropriately licensed for redistribution.
-
-## Project Status
-
-This project is currently in early development.
-
-The VR foundation and simulated camera systems are under development. Native in-game VR rendering and headset integration have not yet been verified.
-
-Features listed in this README are subject to change and may not currently be functional.
-
-## Legal Disclaimer
-
-### Copyright and Intellectual Property
-
-LARPCity VR is an unofficial, independently developed modification intended for personal, educational and experimental use.
-
-This repository is intended to contain only independently developed modification code, appropriately licensed dependencies, configuration files, documentation and development tools.
-
-This project does not distribute or provide:
-
-- Original or modified GTA VI game files.
-- Rockstar Games or Take-Two Interactive source code.
-- Leaked or confidential development materials.
-- Proprietary game binaries or executables.
-- Copyrighted textures, models, maps, animations or audio.
-- Copies of GTA VI or LARPCity.
-- Pirated game downloads or links to such downloads.
-- DRM bypasses or copy protection circumvention tools.
-
-This project is not intended to facilitate piracy, copyright infringement or unauthorised access to proprietary software.
-
-Users are responsible for obtaining all required software lawfully and complying with applicable laws, licence agreements and terms of service.
-
-### Non-Affiliation
-
-This project is not affiliated with, endorsed, sponsored, approved or authorised by Rockstar Games, Take-Two Interactive, Meta or the developers of LARPCity.
-
-All trademarks, game names, logos and intellectual property remain the property of their respective owners.
-
-References to third-party products are made solely for identification, compatibility and informational purposes.
-
-### Intended Use
-
-This modification is intended exclusively for offline, single-player and experimental gameplay.
-
-It is not designed for:
-
-- Online cheating.
-- Multiplayer exploitation.
-- Anti-cheat circumvention.
-- Unauthorised access to online services.
-- Software piracy.
-- DRM circumvention.
-
-### Copyright Concerns
-
-The maintainers of this project respect the intellectual property rights of third parties.
-
-If you are a rights holder and believe that any material within this repository infringes your intellectual property rights, please contact the repository maintainer so that the concern can be reviewed and addressed promptly.
-
-### Limitation of Liability
-
-This software is provided "as is", without warranty of any kind, express or implied.
-
-To the extent permitted by applicable law, the developers and contributors accept no liability for damages, data loss, software instability, account restrictions or other consequences arising from the use of this project.
-
-Users install and use this modification at their own risk.
+**Rights concerns.** To flag a specific file, identify its repository path and the material at issue. Please keep personal contact information and proprietary evidence out of public issues. Rights holders seeking formal removal can use [GitHub’s DMCA takedown process](https://docs.github.com/en/site-policy/content-removal-policies/dmca-takedown-policy).
