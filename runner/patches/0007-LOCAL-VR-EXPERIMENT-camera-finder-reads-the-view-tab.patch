@@ -1,0 +1,149 @@
+From cf300dd0250d37f35755f88f7a2cc01de58d1209 Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 17:56:09 +0000
+Subject: [PATCH 7/9] LOCAL VR EXPERIMENT: camera finder reads the view tables'
+ constant views
+
+The title binds no root constant views on these passes: its constants
+come through descriptor tables. Search those (draws and dispatches),
+reading through host::read_into.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/larp-gpu/src/camfind.rs | 24 +++++++++++-------------
+ crates/larp-gpu/src/draw.rs    | 28 ++++++++++++++++++++++++++--
+ 2 files changed, 37 insertions(+), 15 deletions(-)
+
+diff --git a/crates/larp-gpu/src/camfind.rs b/crates/larp-gpu/src/camfind.rs
+index 94f1c9d..829973c 100644
+--- a/crates/larp-gpu/src/camfind.rs
++++ b/crates/larp-gpu/src/camfind.rs
+@@ -38,7 +38,7 @@ struct State {
+ struct Key {
+     shader: String,
+     compute: bool,
+-    slot: u32,
++    place: String,
+     offset: u64,
+     layout: Layout,
+     kind: Kind,
+@@ -107,12 +107,9 @@ pub fn set_camera(camera: M4) {
+     }
+ }
+ 
+-/// Searches the constant buffer view at title `address`, `len` bytes
+-/// readable from there, bound at `slot` of `shader`.
+-///
+-/// # Safety
+-/// `len` bytes from `address` are mapped, readable title memory.
+-pub(crate) unsafe fn scan(address: u64, len: u64, shader: &str, slot: u32, compute: bool) {
++/// Searches the constant buffer view at title `address` of `len` bytes,
++/// bound at `place` (root slot or table entry) of `shader`.
++pub(crate) fn scan(address: u64, len: u64, shader: &str, place: &str, compute: bool) {
+     let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+     if !active() || !s.scanned.insert(address) {
+         return;
+@@ -120,9 +117,10 @@ pub(crate) unsafe fn scan(address: u64, len: u64, shader: &str, slot: u32, compu
+     let Some(camera) = s.camera else { return };
+     s.views += 1;
+     drop(s);
+-    let len = len.min(SEARCH);
+-    // SAFETY: by contract.
+-    let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, len as usize) };
++    let mut bytes = vec![0u8; len.min(SEARCH) as usize];
++    if !crate::host::read_into(address as *const u8, &mut bytes) {
++        return;
++    }
+     let mut found = Vec::new();
+     let mut offset = 0usize;
+     while offset + 64 <= bytes.len() {
+@@ -142,7 +140,7 @@ pub(crate) unsafe fn scan(address: u64, len: u64, shader: &str, slot: u32, compu
+     }
+     let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+     for (offset, layout, kind, matrix) in found {
+-        let key = Key { shader: shader.to_owned(), compute, slot, offset, layout, kind };
++        let key = Key { shader: shader.to_owned(), compute, place: place.to_owned(), offset, layout, kind };
+         s.hits.entry(key).and_modify(|f| f.count += 1).or_insert(Found { count: 1, address, matrix });
+     }
+ }
+@@ -242,7 +240,7 @@ fn report(s: &State) -> String {
+     if let Some(c) = s.camera_at_open {
+         let _ = writeln!(r, "camera at open: right {:?} up {:?} back {:?} position {:?}", c[0], c[1], c[2], c[3]);
+     }
+-    let _ = writeln!(r, "count\tkind\tlayout\tshader\tcompute\tslot\toffset\taddress\tmatrix (as stored, rows)");
++    let _ = writeln!(r, "count\tkind\tlayout\tshader\tcompute\tplace\toffset\taddress\tmatrix (as stored, rows)");
+     let mut hits: Vec<_> = s.hits.iter().collect();
+     // The more telling kinds first, then the most frequent.
+     let rank = |k: Kind| match k {
+@@ -256,7 +254,7 @@ fn report(s: &State) -> String {
+         let _ = writeln!(
+             r,
+             "{}\t{:?}\t{:?}\t{}\t{}\t{}\t{:#x}\t{:#x}\t{:?} {:?} {:?} {:?}",
+-            f.count, k.kind, k.layout, k.shader, k.compute, k.slot, k.offset, f.address, m[0], m[1], m[2], m[3]
++            f.count, k.kind, k.layout, k.shader, k.compute, k.place, k.offset, f.address, m[0], m[1], m[2], m[3]
+         );
+     }
+     r
+diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
+index c6e3151..791c9ee 100644
+--- a/crates/larp-gpu/src/draw.rs
++++ b/crates/larp-gpu/src/draw.rs
+@@ -3012,6 +3012,9 @@ impl State {
+         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+             return false;
+         };
++        if crate::camfind::active() {
++            self.camfind_tables(&p.stages, false);
++        }
+         if p.compute || p.mesh != mesh {
+             once!(mesh, "draw: a draw or mesh dispatch with another kind of pipeline is dropped");
+             return false;
+@@ -3450,8 +3453,7 @@ impl State {
+                         };
+                         if let Some(left) = readable {
+                             let len = if size != 0 { size.min(left) } else { left };
+-                            // SAFETY: title memory the runner copies from for this view.
+-                            unsafe { crate::camfind::scan(address, len, &stage.shader.hash, u32::from(slot), compute) };
++                            crate::camfind::scan(address, len, &stage.shader.hash, &format!("root{slot}"), compute);
+                         }
+                     }
+                     let block = uploaded.map(|(_, _, gpu, _)| gpu).filter(|gpu| gpu % 256 == 0);
+@@ -4177,6 +4179,9 @@ impl State {
+             once!("dispatch: dropped, with a graphics pipeline");
+             return;
+         }
++        if crate::camfind::active() {
++            self.camfind_tables(&p.stages, true);
++        }
+         if !self.bind(list, p, true) {
+             DROPPED.fetch_add(1, Ordering::Relaxed);
+             return;
+@@ -5049,6 +5054,25 @@ impl State {
+         }
+     }
+ 
++    /// LOCAL VR EXPERIMENT: the constant views the stages read through
++    /// their view tables, for the camera finder (`crate::camfind`).
++    fn camfind_tables(&self, stages: &[crate::pipeline::host::Stage], compute: bool) {
++        for stage in stages {
++            for u in stage.translated().used.iter().filter(|u| u.root == RootType::Table && u.kind != ResourceType::Sampler) {
++                let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
++                    continue;
++                };
++                if let Some(View::Constant(address, size)) = crate::descriptor::view(table + u64::from(u.table_offset_dwords) * 4)
++                    && address != 0
++                    && size != 0
++                {
++                    let place = format!("t{}+{}", u.slot, u.table_offset_dwords);
++                    crate::camfind::scan(address, u64::from(size), &stage.shader.hash, &place, compute);
++                }
++            }
++        }
++    }
++
+     fn roots_ref(&self, compute: bool) -> &Vec<Root> {
+         if compute {
+             &self.compute
+-- 
+2.56.0.windows.1
+

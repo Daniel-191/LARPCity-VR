@@ -1,0 +1,461 @@
+From 8a78409e8c1ffb8dbafd27eed187de79790b571d Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 17:45:24 +0000
+Subject: [PATCH 6/9] LOCAL VR EXPERIMENT: camera finder over the draws'
+ constant views
+
+With LARP_CAMFIND=<folder>, a file named now opens a one-second window
+in which every root constant buffer view a draw or dispatch binds is
+searched for matrices lined up with the game camera (fed from the
+camera writer hook). A report per window lists shader, slot, offset and
+kind (view, view-projection, camera, oriented). Read-only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/larp/src/eyeoffset.rs     |   5 +
+ apps/larp/src/hooks.rs         |   7 +-
+ crates/larp-gpu/src/camfind.rs | 348 +++++++++++++++++++++++++++++++++
+ crates/larp-gpu/src/draw.rs    |  18 +-
+ crates/larp-gpu/src/lib.rs     |   1 +
+ 5 files changed, 374 insertions(+), 5 deletions(-)
+ create mode 100644 crates/larp-gpu/src/camfind.rs
+
+diff --git a/apps/larp/src/eyeoffset.rs b/apps/larp/src/eyeoffset.rs
+index 0ec9f1a..d303fa6 100644
+--- a/apps/larp/src/eyeoffset.rs
++++ b/apps/larp/src/eyeoffset.rs
+@@ -199,6 +199,11 @@ fn source() -> Option<&'static Source> {
+         .as_ref()
+ }
+ 
++/// The camera at +0xC0 of a viewport's bytes (rows right, up, back, position).
++pub fn camera_at(bytes: &[u8]) -> M4 {
++    read(bytes, CAMERA)
++}
++
+ /// Whether the experiment is on (`LARP_EYE_OFFSET_FILE` or `LARP_EYE_OFFSET_M` set).
+ pub fn enabled() -> bool {
+     source().is_some()
+diff --git a/apps/larp/src/hooks.rs b/apps/larp/src/hooks.rs
+index ef3054c..97df422 100644
+--- a/apps/larp/src/hooks.rs
++++ b/apps/larp/src/hooks.rs
+@@ -1125,6 +1125,11 @@ extern "system" fn camera_writer(object: usize, viewport: usize, r8: usize, r9:
+     // SAFETY: the function as it was.
+     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(CAMERA_WRITER.load(Ordering::Acquire)) };
+     let tick = crate::subrender::game_tick();
++    if viewport != 0 && larp_gpu::camfind::enabled() {
++        // SAFETY: the title's viewport, whose camera the call is about to read.
++        let bytes = unsafe { std::slice::from_raw_parts(viewport as *const u8, 0x100) };
++        larp_gpu::camfind::set_camera(crate::eyeoffset::camera_at(bytes));
++    }
+     let metres = crate::eyeoffset::writer::metres(tick);
+     if viewport == 0 || metres == 0.0 {
+         crate::eyeoffset::writer::note(viewport, false, tick);
+@@ -1146,7 +1151,7 @@ extern "system" fn camera_writer(object: usize, viewport: usize, r8: usize, r9:
+ /// asked for (`LARP_EYE_OFFSET_FILE` or `LARP_EYE_OFFSET_M`) on build 1.0.2.1.
+ /// Call before the title runs.
+ pub fn camera_writer_offset(blake3_hex: &str, base: usize) {
+-    if !crate::eyeoffset::enabled() || crate::eyeoffset::frame_mode() {
++    if !(crate::eyeoffset::enabled() || larp_gpu::camfind::enabled()) || crate::eyeoffset::frame_mode() {
+         return;
+     }
+     if !blake3_hex.eq_ignore_ascii_case(CAMERA_WRITER_BUILD) {
+diff --git a/crates/larp-gpu/src/camfind.rs b/crates/larp-gpu/src/camfind.rs
+new file mode 100644
+index 0000000..94f1c9d
+--- /dev/null
++++ b/crates/larp-gpu/src/camfind.rs
+@@ -0,0 +1,348 @@
++//! LOCAL VR EXPERIMENT (LARPCity-VR): finds where the scene's camera
++//! reaches the card. Read-only. With `LARP_CAMFIND=<folder>`, a file named
++//! `now` in that folder opens a one-second window. During it, every
++//! constant buffer view bound to a draw or dispatch is searched for 4×4
++//! matrices lined up with the game camera ([`set_camera`], the title's
++//! camera writer in `apps/larp`). When the window closes, a report of what
++//! was found (shader, slot, byte offset, kind, how often) is written to
++//! `camfind-<n>.txt` in the folder.
++
++use std::collections::{HashMap, HashSet};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::{Mutex, OnceLock};
++use std::time::Instant;
++
++/// A 4×4 matrix, rows as stored.
++pub type M4 = [[f32; 4]; 4];
++
++/// The bytes of a view searched at most (from its start).
++const SEARCH: u64 = 8192;
++/// How long a window stays open.
++const WINDOW_SECS: f32 = 1.0;
++
++static ACTIVE: AtomicBool = AtomicBool::new(false);
++static CALLS: AtomicU64 = AtomicU64::new(0);
++
++#[derive(Default)]
++struct State {
++    camera: Option<M4>,
++    opened: Option<Instant>,
++    window: u32,
++    camera_at_open: Option<M4>,
++    scanned: HashSet<u64>,
++    views: u64,
++    hits: HashMap<Key, Found>,
++}
++
++#[derive(Clone, PartialEq, Eq, Hash)]
++struct Key {
++    shader: String,
++    compute: bool,
++    slot: u32,
++    offset: u64,
++    layout: Layout,
++    kind: Kind,
++}
++
++struct Found {
++    count: u64,
++    address: u64,
++    matrix: M4,
++}
++
++fn state() -> &'static Mutex<State> {
++    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
++    STATE.get_or_init(Default::default)
++}
++
++fn folder() -> Option<&'static std::path::PathBuf> {
++    static FOLDER: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
++    FOLDER
++        .get_or_init(|| std::env::var_os("LARP_CAMFIND").filter(|v| !v.is_empty()).map(std::path::PathBuf::from))
++        .as_ref()
++}
++
++/// Whether the finder is asked for (`LARP_CAMFIND` set).
++pub fn enabled() -> bool {
++    folder().is_some()
++}
++
++/// Whether a window is open: the draw code searches views only then.
++#[inline]
++pub(crate) fn active() -> bool {
++    ACTIVE.load(Ordering::Relaxed)
++}
++
++/// The game camera now (rows right, up, back, position), from the title's
++/// camera writer, once per game tick. Also opens and closes windows.
++pub fn set_camera(camera: M4) {
++    let Some(folder) = folder() else { return };
++    let calls = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
++    let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
++    s.camera = Some(camera);
++    if let Some(opened) = s.opened {
++        if opened.elapsed().as_secs_f32() >= WINDOW_SECS {
++            ACTIVE.store(false, Ordering::Relaxed);
++            s.opened = None;
++            let report = report(&s);
++            let path = folder.join(format!("camfind-{}.txt", s.window));
++            s.hits.clear();
++            s.scanned.clear();
++            s.views = 0;
++            drop(s);
++            let lines = report.lines().count();
++            match std::fs::write(&path, report) {
++                Ok(()) => tracing::warn!("VR EXPERIMENT: camera finder wrote {} ({lines} lines)", path.display()),
++                Err(e) => tracing::warn!("VR EXPERIMENT: camera finder could not write {}: {e}", path.display()),
++            }
++        }
++        return;
++    }
++    if calls % 15 == 0 && std::fs::remove_file(folder.join("now")).is_ok() {
++        s.window += 1;
++        s.opened = Some(Instant::now());
++        s.camera_at_open = Some(camera);
++        ACTIVE.store(true, Ordering::Relaxed);
++        tracing::warn!("VR EXPERIMENT: camera finder window {} open", s.window);
++    }
++}
++
++/// Searches the constant buffer view at title `address`, `len` bytes
++/// readable from there, bound at `slot` of `shader`.
++///
++/// # Safety
++/// `len` bytes from `address` are mapped, readable title memory.
++pub(crate) unsafe fn scan(address: u64, len: u64, shader: &str, slot: u32, compute: bool) {
++    let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
++    if !active() || !s.scanned.insert(address) {
++        return;
++    }
++    let Some(camera) = s.camera else { return };
++    s.views += 1;
++    drop(s);
++    let len = len.min(SEARCH);
++    // SAFETY: by contract.
++    let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, len as usize) };
++    let mut found = Vec::new();
++    let mut offset = 0usize;
++    while offset + 64 <= bytes.len() {
++        let mut stored = [[0f32; 4]; 4];
++        for (k, f) in bytes[offset..offset + 64].chunks_exact(4).enumerate() {
++            stored[k / 4][k % 4] = f32::from_le_bytes(f.try_into().expect("four bytes"));
++        }
++        for (layout, m) in [(Layout::Rows, stored), (Layout::Columns, transpose(&stored))] {
++            if let Some(kind) = classify(&m, &camera) {
++                found.push((offset as u64, layout, kind, stored));
++            }
++        }
++        offset += 16;
++    }
++    if found.is_empty() {
++        return;
++    }
++    let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
++    for (offset, layout, kind, matrix) in found {
++        let key = Key { shader: shader.to_owned(), compute, slot, offset, layout, kind };
++        s.hits.entry(key).and_modify(|f| f.count += 1).or_insert(Found { count: 1, address, matrix });
++    }
++}
++
++/// How the 16 floats are read: as stored (a row vector times the matrix,
++/// `v·M`) or transposed (the matrix times a column vector).
++#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
++pub enum Layout {
++    Rows,
++    Columns,
++}
++
++/// What a matrix lined up with the camera is.
++#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
++pub enum Kind {
++    /// World to view: the camera's position goes to the origin.
++    View,
++    /// World to clip: the camera's position goes to x = y = w = 0.
++    ViewProjection,
++    /// Columns along the camera's right and up, its translation not about
++    /// the camera's position: camera-relative, another frame's, or another
++    /// camera that looks the same way.
++    Oriented,
++    /// The camera itself (view to world): rows right, up, ±back, position.
++    Camera,
++}
++
++pub fn transpose(m: &M4) -> M4 {
++    let mut t = [[0f32; 4]; 4];
++    for (i, row) in m.iter().enumerate() {
++        for (j, v) in row.iter().enumerate() {
++            t[j][i] = *v;
++        }
++    }
++    t
++}
++
++fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
++    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
++}
++
++fn norm3(a: [f32; 3]) -> f32 {
++    dot3(a, a).sqrt()
++}
++
++/// |cos| of the angle between `a` and `b`; 0 for a null vector.
++fn aligned(a: [f32; 3], b: [f32; 3]) -> f32 {
++    let n = norm3(a) * norm3(b);
++    if n < 1e-6 { 0.0 } else { (dot3(a, b) / n).abs() }
++}
++
++fn row3(r: [f32; 4]) -> [f32; 3] {
++    [r[0], r[1], r[2]]
++}
++
++/// What `m` (read as `v·m`) is to `camera`, if it is lined up with it.
++pub fn classify(m: &M4, camera: &M4) -> Option<Kind> {
++    const COS: f32 = 0.999;
++    if m.iter().flatten().any(|v| !v.is_finite() || v.abs() > 1e7) {
++        return None;
++    }
++    let (right, up, back, position) = (row3(camera[0]), row3(camera[1]), row3(camera[2]), row3(camera[3]));
++    // The camera itself: rows along right and up, the last its position.
++    if aligned(row3(m[0]), right) > COS && aligned(row3(m[1]), up) > COS && aligned(row3(m[2]), back) > COS {
++        let p = row3(m[3]);
++        if (0..3).all(|j| (p[j] - position[j]).abs() <= 1e-3 * position[j].abs().max(1.0)) {
++            return Some(Kind::Camera);
++        }
++    }
++    let column = |j: usize| [m[0][j], m[1][j], m[2][j]];
++    if aligned(column(0), right) < COS || aligned(column(1), up) < COS {
++        return None;
++    }
++    // Where the camera's position goes, and how big the terms were.
++    let mut out = [0f32; 4];
++    let mut scale = [0f32; 4];
++    for j in 0..4 {
++        out[j] = position[0] * m[0][j] + position[1] * m[1][j] + position[2] * m[2][j] + m[3][j];
++        scale[j] = (position[0] * m[0][j]).abs() + (position[1] * m[1][j]).abs() + (position[2] * m[2][j]).abs() + m[3][j].abs();
++    }
++    let zero = |j: usize| out[j].abs() <= 2e-6 * scale[j] + 1e-3;
++    if zero(0) && zero(1) {
++        if zero(2) && (out[3] - 1.0).abs() <= 1e-3 && m[0][3] == 0.0 && m[1][3] == 0.0 && m[2][3] == 0.0 {
++            return Some(Kind::View);
++        }
++        if zero(3) && norm3(column(3)) > 1e-3 {
++            return Some(Kind::ViewProjection);
++        }
++    }
++    Some(Kind::Oriented)
++}
++
++fn report(s: &State) -> String {
++    use std::fmt::Write;
++    let mut r = String::new();
++    let _ = writeln!(r, "camera finder window {} ({} constant views searched, {} distinct hits)", s.window, s.views, s.hits.len());
++    if let Some(c) = s.camera_at_open {
++        let _ = writeln!(r, "camera at open: right {:?} up {:?} back {:?} position {:?}", c[0], c[1], c[2], c[3]);
++    }
++    let _ = writeln!(r, "count\tkind\tlayout\tshader\tcompute\tslot\toffset\taddress\tmatrix (as stored, rows)");
++    let mut hits: Vec<_> = s.hits.iter().collect();
++    // The more telling kinds first, then the most frequent.
++    let rank = |k: Kind| match k {
++        Kind::View | Kind::ViewProjection => 0,
++        Kind::Camera => 1,
++        Kind::Oriented => 2,
++    };
++    hits.sort_by(|a, b| rank(a.0.kind).cmp(&rank(b.0.kind)).then(b.1.count.cmp(&a.1.count)));
++    for (k, f) in hits.into_iter().take(400) {
++        let m = f.matrix;
++        let _ = writeln!(
++            r,
++            "{}\t{:?}\t{:?}\t{}\t{}\t{}\t{:#x}\t{:#x}\t{:?} {:?} {:?} {:?}",
++            f.count, k.kind, k.layout, k.shader, k.compute, k.slot, k.offset, f.address, m[0], m[1], m[2], m[3]
++        );
++    }
++    r
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// A camera at (1200, -800, 40) turned 30° about z, rows right, up, back, position.
++    fn camera() -> M4 {
++        let (s, c) = 30f32.to_radians().sin_cos();
++        // right, forward (as "up" in a z-up world the engine calls up the
++        // view's up: here z), back = -forward.
++        [[c, s, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [s, -c, 0.0, 0.0], [1200.0, -800.0, 40.0, 1.0]]
++    }
++
++    fn mul(a: &M4, b: &M4) -> M4 {
++        let mut m = [[0f32; 4]; 4];
++        for i in 0..4 {
++            for j in 0..4 {
++                m[i][j] = (0..4).map(|k| a[i][k] * b[k][j]).sum();
++            }
++        }
++        m
++    }
++
++    /// The inverse of a rigid camera: world to view.
++    fn view(c: &M4) -> M4 {
++        let mut v = [[0f32; 4]; 4];
++        for i in 0..3 {
++            for j in 0..3 {
++                v[i][j] = c[j][i];
++            }
++        }
++        for j in 0..3 {
++            v[3][j] = -(0..3).map(|k| c[3][k] * c[j][k]).sum::<f32>();
++        }
++        v[3][3] = 1.0;
++        v
++    }
++
++    /// A right-handed perspective (looking down -z), row-vector form.
++    fn projection() -> M4 {
++        let (f, a, n, far) = (1.0 / 0.5f32.tan(), 16.0 / 9.0, 0.05f32, 10_000f32);
++        [[f / a, 0.0, 0.0, 0.0], [0.0, f, 0.0, 0.0], [0.0, 0.0, n / (far - n), -1.0], [0.0, 0.0, far * n / (far - n), 0.0]]
++    }
++
++    #[test]
++    fn finds_view_view_projection_and_camera() {
++        let c = camera();
++        let v = view(&c);
++        assert_eq!(classify(&v, &c), Some(Kind::View));
++        assert_eq!(classify(&mul(&v, &projection()), &c), Some(Kind::ViewProjection));
++        assert_eq!(classify(&c, &c), Some(Kind::Camera));
++    }
++
++    #[test]
++    fn camera_relative_is_oriented() {
++        let c = camera();
++        let mut relative = c;
++        relative[3] = [0.0, 0.0, 0.0, 1.0];
++        let vp = mul(&view(&relative), &projection());
++        assert_eq!(classify(&vp, &c), Some(Kind::Oriented));
++    }
++
++    #[test]
++    fn ignores_identity_zeros_and_other_directions() {
++        let c = camera();
++        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
++        assert_eq!(classify(&identity, &c), None);
++        assert_eq!(classify(&[[0.0; 4]; 4], &c), None);
++        let mut nan = view(&c);
++        nan[1][1] = f32::NAN;
++        assert_eq!(classify(&nan, &c), None);
++    }
++
++    #[test]
++    fn a_shifted_eye_is_still_view_projection_of_the_shifted_camera_only() {
++        let c = camera();
++        let mut eye = c;
++        for j in 0..3 {
++            eye[3][j] += 0.032 * c[0][j];
++        }
++        let vp = mul(&view(&eye), &projection());
++        assert_eq!(classify(&vp, &eye), Some(Kind::ViewProjection));
++        assert_eq!(classify(&vp, &c), Some(Kind::Oriented));
++    }
++}
+diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
+index e1f515e..c6e3151 100644
+--- a/crates/larp-gpu/src/draw.rs
++++ b/crates/larp-gpu/src/draw.rs
+@@ -3441,10 +3441,20 @@ impl State {
+                     }
+                     // A constant buffer view inside a block the list handed
+                     // out: the block's bytes (on 256 bytes of it only).
+-                    let block = self
+-                        .upload_view(list, address)
+-                        .map(|(_, _, gpu, _)| gpu)
+-                        .filter(|gpu| gpu % 256 == 0);
++                    let uploaded = self.upload_view(list, address);
++                    // LOCAL VR EXPERIMENT: the camera finder reads the view's bytes (`crate::camfind`).
++                    if crate::camfind::active() && !crate::shadow::in_null_page(address) {
++                        let readable = match &uploaded {
++                            Some((_, _, _, left)) => Some(*left),
++                            None => self.memo.find(address, 1, Asker::RootCbv).map(|s| s.left(address)),
++                        };
++                        if let Some(left) = readable {
++                            let len = if size != 0 { size.min(left) } else { left };
++                            // SAFETY: title memory the runner copies from for this view.
++                            unsafe { crate::camfind::scan(address, len, &stage.shader.hash, u32::from(slot), compute) };
++                        }
++                    }
++                    let block = uploaded.map(|(_, _, gpu, _)| gpu).filter(|gpu| gpu % 256 == 0);
+                     let Some(gpu) = block.or_else(|| root_view(list, &mut self.memo, address, size)) else {
+                         continue;
+                     };
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+index ea52887..29cfbcb 100644
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -60,6 +60,7 @@ pub mod fsr;
+ mod fsrfg;
+ mod mvfg;
+ pub mod capture;
++pub mod camfind;
+ pub mod console;
+ pub mod copyback;
+ #[cfg(feature = "diagnostics")]
+-- 
+2.56.0.windows.1
+

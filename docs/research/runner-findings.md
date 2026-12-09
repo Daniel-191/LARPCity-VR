@@ -118,6 +118,52 @@ What the run showed (official 1.0.2.1 profile, frame generation off, car parked)
 
 **Next step.** Work from the GPU side, where the runner sees every draw: find the constant-buffer range bound to a world draw (`crates/larp-gpu/src/draw.rs` `root_view`) that holds the camera's view or view-projection for the frame, and offset it there. That avoids having to know which of the game's many CPU-side copies the renderer reads.
 
+## GPU camera finder (9 December 2026)
+
+The runner sees every draw, so patches `0006`–`0008` add a read-only finder (`crates/larp-gpu/src/camfind.rs`). It is switched on by `LARP_CAMFIND=<folder>`, and a file named `now` in that folder opens a one-second window. During the window it searches the constant views each draw and dispatch binds for matrices lined up with the game camera, which it takes from the 0x97DB60 hook.
+
+- **Root constant views:** the game binds none on these passes. Its constants come through **view tables** (`descriptor::view` gives `View::Constant(address, size)`).
+- **Matches:** about 37,000 views were searched per window, with about 190 distinct hits. Every hit was *oriented* (lined up with the camera) and none carried the camera's world position, so the game renders **camera-relative**.
+- **The per-view block (480 bytes)** is bound by many shaders, at for example `t1+32`, `t1+40` and `t1+128`. Its layout, using row vectors (`v·M`):
+
+| Offset | Contents |
+| --- | --- |
+| `+0x000` | view rotation, translation row `(0,0,0,1)` |
+| `+0x040` | projection: reverse-Z, infinite far, near 0.05 m, TAA jitter in row 2 |
+| `+0x080` | camera rotation (rows right, up, back), then `(0,0,0,1)` |
+| `+0x0C0` | minus the camera position, `w = 1` |
+| `+0x0D0` | camera position relative to a tile origin |
+| `+0x0E0` / `+0x120` | view and projection again, with a sub-millimetre residual translation |
+| `+0x160` / `+0x1A0` | view-projection, without and with the residual |
+
+- Another block holds the camera position at `+0x150`, and 656-byte blocks hold a view-projection about a point about 8 m ahead (at `+0x250`).
+
+## GPU eye shift: result (9 December 2026)
+
+Patch `0009` reads `LARP_EYE_GPU_FILE` live: `<metres> m` or `<metres> p`. Each per-view block a draw binds is checked (view and camera rotations transposed, both translation rows exactly `(0,0,0,1)`) and shifted once, in title memory, before the runner copies it for the card.
+- **`m` mode** writes the translation rows: the view gets `(-d,0,0)`, and the view-projections get `-d ×` projection row 0.
+- **`p` mode** moves the position vectors.
+
+Results with the car parked, captures at 1920×1080, horizontal shift measured against the 0 m frames:
+
+| Shift | Van (~8 m) | Wall corner (~16 m) | Truck (~40 m) | Dome building (~150 m) | Towers |
+| --- | --- | --- | --- | --- | --- |
+| +0.25 m `m` | −37 px | −14 px | −8 px | −2 px | 0 |
+| −0.25 m `m` | +37 px | +21 px | +9 px | +2 px | 0 |
+| +0.032 m `m` | −4 px | −2 px | −1 px | 0 | 0 |
+| −0.032 m `m` | +4 px | +2 px | +1 px | 0 | 0 |
+| ±0.25 m `p` | 0 | 0 | 0 | 0 | 0 |
+
+- **This is real parallax.** The shift reverses with the sign, scales with the offset, and falls with distance. The pixel shifts match `1260 px × d / z` for the projection's `x` scale of 1.3125.
+- The three 0 m frames agree at 0 px. The HUD does not move, and no tearing or misplaced geometry was seen.
+- `p` mode does nothing, so shaders do not use those vectors for the camera offset.
+- The game stayed responsive throughout. About 26,000 blocks were shifted in about 20 s, several per frame.
+
+**Next (Phase 4/5):**
+1. Render the frame twice per present with `−IPD/2` and `+IPD/2` (or alternate frames) and route each picture to its eye.
+2. Check the passes that do not go through this block (shadows, screen-space effects, reflections) for one-eye artefacts.
+3. Feed the headset's head pose into the block's rotation the same way.
+
 ## Experimental install on the target PC
 
 The official runner has since been restored (verified SHA-256 `81C91BD9CB52651537B29D1D1E05B83B15B553514357D7AD21EEED4DB2C8F897`). The following describes the earlier experimental installation:

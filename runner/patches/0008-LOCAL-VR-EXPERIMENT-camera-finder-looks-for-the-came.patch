@@ -1,0 +1,106 @@
+From 0dd6f519be80f6e05a79f588e570c1d7225e6699 Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:01:07 +0000
+Subject: [PATCH 8/9] LOCAL VR EXPERIMENT: camera finder looks for the camera
+ position and dumps blocks
+
+The per-view block holds view and view-projection matrices with no
+translation (camera-relative rendering), so search every view for three
+floats equal to the camera position, and dump the first 2 KiB of one
+view per shader and place with a hit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/larp-gpu/src/camfind.rs | 33 +++++++++++++++++++++++++++++++--
+ 1 file changed, 31 insertions(+), 2 deletions(-)
+
+diff --git a/crates/larp-gpu/src/camfind.rs b/crates/larp-gpu/src/camfind.rs
+index 829973c..f9a7619 100644
+--- a/crates/larp-gpu/src/camfind.rs
++++ b/crates/larp-gpu/src/camfind.rs
+@@ -31,6 +31,8 @@ struct State {
+     camera_at_open: Option<M4>,
+     scanned: HashSet<u64>,
+     views: u64,
++    /// The first bytes of one view per (shader, place) with a hit.
++    dumps: Vec<(String, String, u64, Vec<u8>)>,
+     hits: HashMap<Key, Found>,
+ }
+ 
+@@ -89,6 +91,7 @@ pub fn set_camera(camera: M4) {
+             s.hits.clear();
+             s.scanned.clear();
+             s.views = 0;
++            s.dumps.clear();
+             drop(s);
+             let lines = report.lines().count();
+             match std::fs::write(&path, report) {
+@@ -135,10 +138,26 @@ pub(crate) fn scan(address: u64, len: u64, shader: &str, place: &str, compute: b
+         }
+         offset += 16;
+     }
++    // The camera's position as three floats, on any four bytes.
++    let position = [camera[3][0], camera[3][1], camera[3][2]];
++    let mut at = 0usize;
++    while at + 12 <= bytes.len() {
++        let v = |k: usize| f32::from_le_bytes(bytes[at + 4 * k..at + 4 * k + 4].try_into().expect("four bytes"));
++        if (0..3).all(|k| (v(k) - position[k]).abs() <= 0.05) {
++            let mut row = [[0f32; 4]; 4];
++            row[0] = [v(0), v(1), v(2), if at + 16 <= bytes.len() { v(3) } else { 0.0 }];
++            found.push((at as u64, Layout::Rows, Kind::Position, row));
++        }
++        at += 4;
++    }
+     if found.is_empty() {
+         return;
+     }
+     let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
++    if s.dumps.len() < 24 && !s.dumps.iter().any(|d| d.0 == shader && d.1 == place) {
++        let keep = bytes.len().min(2048);
++        s.dumps.push((shader.to_owned(), place.to_owned(), address, bytes[..keep].to_vec()));
++    }
+     for (offset, layout, kind, matrix) in found {
+         let key = Key { shader: shader.to_owned(), compute, place: place.to_owned(), offset, layout, kind };
+         s.hits.entry(key).and_modify(|f| f.count += 1).or_insert(Found { count: 1, address, matrix });
+@@ -166,6 +185,8 @@ pub enum Kind {
+     Oriented,
+     /// The camera itself (view to world): rows right, up, ±back, position.
+     Camera,
++    /// Three floats equal to the camera's position (within 5 cm).
++    Position,
+ }
+ 
+ pub fn transpose(m: &M4) -> M4 {
+@@ -244,12 +265,12 @@ fn report(s: &State) -> String {
+     let mut hits: Vec<_> = s.hits.iter().collect();
+     // The more telling kinds first, then the most frequent.
+     let rank = |k: Kind| match k {
+-        Kind::View | Kind::ViewProjection => 0,
++        Kind::View | Kind::ViewProjection | Kind::Position => 0,
+         Kind::Camera => 1,
+         Kind::Oriented => 2,
+     };
+     hits.sort_by(|a, b| rank(a.0.kind).cmp(&rank(b.0.kind)).then(b.1.count.cmp(&a.1.count)));
+-    for (k, f) in hits.into_iter().take(400) {
++    for (k, f) in hits.into_iter().take(600) {
+         let m = f.matrix;
+         let _ = writeln!(
+             r,
+@@ -257,6 +278,14 @@ fn report(s: &State) -> String {
+             f.count, k.kind, k.layout, k.shader, k.compute, k.place, k.offset, f.address, m[0], m[1], m[2], m[3]
+         );
+     }
++    for (shader, place, address, bytes) in &s.dumps {
++        let _ = writeln!(r, "
++dump: shader {shader} at {place}, view {address:#x}, {} bytes (offset: four floats)", bytes.len());
++        for (k, row) in bytes.chunks_exact(16).enumerate() {
++            let f: Vec<f32> = row.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().expect("four bytes"))).collect();
++            let _ = writeln!(r, "{:#05x}: {:?}", k * 16, f);
++        }
++    }
+     r
+ }
+ 
+-- 
+2.56.0.windows.1
+

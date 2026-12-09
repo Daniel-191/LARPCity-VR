@@ -1,0 +1,361 @@
+From aae7918e01b2167eb2d0708abc40fb9bb6169d81 Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:10:20 +0000
+Subject: [PATCH 9/9] LOCAL VR EXPERIMENT: live GPU eye shift on the per-view
+ block
+
+LARP_EYE_GPU_FILE holds '<metres> m' (translation rows of the view and
+view-projections) or '<metres> p' (the position vectors), read live.
+Each per-view block a draw binds is shifted once in title memory before
+the runner copies it for the card.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/larp-gpu/src/camfind.rs | 268 ++++++++++++++++++++++++++++++++-
+ crates/larp-gpu/src/draw.rs    |  14 +-
+ 2 files changed, 275 insertions(+), 7 deletions(-)
+
+diff --git a/crates/larp-gpu/src/camfind.rs b/crates/larp-gpu/src/camfind.rs
+index f9a7619..a3a1080 100644
+--- a/crates/larp-gpu/src/camfind.rs
++++ b/crates/larp-gpu/src/camfind.rs
+@@ -64,9 +64,10 @@ fn folder() -> Option<&'static std::path::PathBuf> {
+         .as_ref()
+ }
+ 
+-/// Whether the finder is asked for (`LARP_CAMFIND` set).
++/// Whether the finder or the GPU eye shift is asked for (`LARP_CAMFIND`
++/// or `LARP_EYE_GPU_FILE` set): the camera writer hook feeds [`set_camera`].
+ pub fn enabled() -> bool {
+-    folder().is_some()
++    folder().is_some() || eye_file().is_some()
+ }
+ 
+ /// Whether a window is open: the draw code searches views only then.
+@@ -78,8 +79,11 @@ pub(crate) fn active() -> bool {
+ /// The game camera now (rows right, up, back, position), from the title's
+ /// camera writer, once per game tick. Also opens and closes windows.
+ pub fn set_camera(camera: M4) {
+-    let Some(folder) = folder() else { return };
+     let calls = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
++    if calls % 15 == 1 {
++        eye_poll();
++    }
++    let Some(folder) = folder() else { return };
+     let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+     s.camera = Some(camera);
+     if let Some(opened) = s.opened {
+@@ -289,6 +293,171 @@ dump: shader {shader} at {place}, view {address:#x}, {} bytes (offset: four floa
+     r
+ }
+ 
++// ---------------------------------------------------------------------------
++// The eye shift on the card's per-view block.
++//
++// The title renders camera-relative: each frame it writes a 480-byte
++// per-view block (view at +0x000, projection at +0x040, camera rotation at
++// +0x080, minus the camera position at +0x0C0, the position about a tile
++// at +0x0D0, view and projection again with a residual at +0x0E0/+0x120,
++// view-projection at +0x160 and +0x1A0) that every world shader reads
++// through its view table. With `LARP_EYE_GPU_FILE`, the file holds the
++// shift in metres along the camera's right and how to apply it, read
++// live: `0.032 m` puts it in the matrices' translation rows, `0.032 p` in
++// the position vectors, `0` is off.
++
++static EYE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++static EYE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(b'm');
++static EYE_ON: AtomicBool = AtomicBool::new(false);
++static EYE_SHIFTED: AtomicU64 = AtomicU64::new(0);
++
++fn eye_file() -> Option<&'static std::path::PathBuf> {
++    static FILE: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
++    FILE.get_or_init(|| std::env::var_os("LARP_EYE_GPU_FILE").filter(|v| !v.is_empty()).map(std::path::PathBuf::from))
++        .as_ref()
++}
++
++/// Whether the eye shift is set (non-zero): the draw code looks at views then.
++#[inline]
++pub(crate) fn eye_active() -> bool {
++    EYE_ON.load(Ordering::Relaxed)
++}
++
++/// `"<metres> [m|p]"`: the shift (clamped to ±0.5 m; anything else 0) and the mode.
++pub fn parse_eye(text: &str) -> (f32, u8) {
++    let mut words = text.split_whitespace();
++    let metres = words.next().and_then(|w| w.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(-0.5, 0.5);
++    let mode = match words.next().map(|w| w.to_ascii_lowercase()) {
++        Some(w) if w.starts_with('p') => b'p',
++        _ => b'm',
++    };
++    (metres, mode)
++}
++
++/// Re-reads the file (from [`set_camera`], every 15 game ticks).
++fn eye_poll() {
++    let Some(path) = eye_file() else { return };
++    let (metres, mode) = std::fs::read_to_string(path).map(|t| parse_eye(&t)).unwrap_or((0.0, b'm'));
++    let old = (f32::from_bits(EYE_BITS.load(Ordering::Relaxed)), EYE_MODE.load(Ordering::Relaxed));
++    if (metres, mode) != old {
++        EYE_BITS.store(metres.to_bits(), Ordering::Relaxed);
++        EYE_MODE.store(mode, Ordering::Relaxed);
++        EYE_ON.store(metres != 0.0, Ordering::Relaxed);
++        tracing::warn!(
++            "VR EXPERIMENT: GPU eye shift now {metres} m, mode {} ({} blocks shifted so far)",
++            mode as char,
++            EYE_SHIFTED.load(Ordering::Relaxed)
++        );
++    }
++}
++
++fn f(bytes: &[u8], at: usize) -> f32 {
++    f32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
++}
++
++fn put(bytes: &mut [u8], at: usize, v: f32) {
++    bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
++}
++
++/// Whether `bytes` (480 or more) is an unshifted per-view block: view and
++/// camera rotation transposes of each other, both with translation rows
++/// exactly (0, 0, 0, 1), a unit right row, and a position row ending in 1.
++pub fn is_view_block(bytes: &[u8]) -> bool {
++    if bytes.len() < 0x1E0 {
++        return false;
++    }
++    let row_is = |at: usize, v: [f32; 4]| (0..4).all(|k| f(bytes, at + 4 * k) == v[k]);
++    if !row_is(0x30, [0.0, 0.0, 0.0, 1.0]) || !row_is(0xB0, [0.0, 0.0, 0.0, 1.0]) || f(bytes, 0xCC) != 1.0 {
++        return false;
++    }
++    let right = [f(bytes, 0x80), f(bytes, 0x84), f(bytes, 0x88)];
++    if (dot3(right, right) - 1.0).abs() > 1e-3 {
++        return false;
++    }
++    // view[i][j] == camera[j][i] for the 3×3.
++    (0..3).all(|i| (0..3).all(|j| (f(bytes, 16 * i + 4 * j) - f(bytes, 0x80 + 16 * j + 4 * i)).abs() < 1e-5))
++        && (0..16).all(|k| f(bytes, 4 * k).is_finite() && f(bytes, 0x160 + 4 * k).is_finite())
++}
++
++/// Moves the eye of a per-view block `metres` along its camera's right.
++/// `b'm'`: the translation rows of the view (+0x030, +0x110) and of the
++/// view-projections (+0x190, +0x1D0, through the projection's first row).
++/// `b'p'`: the position vectors (+0x0C0 holds minus the position, +0x0D0
++/// the position about its tile).
++pub fn shift_block(bytes: &mut [u8], metres: f32, mode: u8) {
++    let d = metres;
++    if mode == b'p' {
++        for j in 0..3 {
++            let r = f(bytes, 0x80 + 4 * j);
++            put(bytes, 0xC0 + 4 * j, f(bytes, 0xC0 + 4 * j) - d * r);
++            put(bytes, 0xD0 + 4 * j, f(bytes, 0xD0 + 4 * j) + d * r);
++        }
++        return;
++    }
++    // A point at view x lands at x - d: the view's translation row gains
++    // (-d, 0, 0); the view-projection's gains (-d) times projection row 0.
++    put(bytes, 0x30, -d);
++    put(bytes, 0x110, f(bytes, 0x110) - d);
++    for j in 0..4 {
++        put(bytes, 0x190 + 4 * j, f(bytes, 0x190 + 4 * j) - d * f(bytes, 0x40 + 4 * j));
++        put(bytes, 0x1D0 + 4 * j, f(bytes, 0x1D0 + 4 * j) - d * f(bytes, 0x120 + 4 * j));
++    }
++}
++
++/// Whether `len` bytes from `address` are committed, writable memory.
++fn writable(address: u64, len: usize) -> bool {
++    use windows_sys::Win32::System::Memory::{
++        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, PAGE_WRITECOMBINE, VirtualQuery,
++    };
++    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
++    // SAFETY: a query of any address; `info` is ours.
++    let got = unsafe { VirtualQuery(address as *const _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
++    if got == 0 || info.State != MEM_COMMIT {
++        return false;
++    }
++    let protect = info.Protect & !PAGE_WRITECOMBINE;
++    let end = info.BaseAddress as usize + info.RegionSize;
++    (protect == PAGE_READWRITE || protect == PAGE_EXECUTE_READWRITE) && address as usize + len <= end
++}
++
++/// For a constant view a draw binds: a per-view block is shifted in place
++/// in title memory, before the runner copies it for the card.
++pub(crate) fn eye_view(address: u64, size: u64) {
++    if size < 0x1E0 {
++        return;
++    }
++    let mut bytes = [0u8; 0x1E0];
++    if !crate::host::read_into(address as *const u8, &mut bytes) || !is_view_block(&bytes) {
++        return;
++    }
++    // A block shifted already holds what was written (the position mode
++    // leaves it a view block): the hash of what was last written there.
++    static WRITTEN: OnceLock<Mutex<HashMap<u64, u64>>> = OnceLock::new();
++    let hash = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ u64::from(x)).wrapping_mul(0x100_0000_01b3));
++    let written = WRITTEN.get_or_init(Default::default);
++    if written.lock().unwrap_or_else(|e| e.into_inner()).get(&address) == Some(&hash(&bytes)) {
++        return;
++    }
++    let metres = f32::from_bits(EYE_BITS.load(Ordering::Relaxed));
++    if metres == 0.0 || !writable(address, bytes.len()) {
++        return;
++    }
++    shift_block(&mut bytes, metres, EYE_MODE.load(Ordering::Relaxed));
++    // SAFETY: committed read-write memory (checked), the title's block.
++    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, bytes.len()) };
++    {
++        let mut w = written.lock().unwrap_or_else(|e| e.into_inner());
++        if w.len() > 4096 {
++            w.clear();
++        }
++        w.insert(address, hash(&bytes));
++    }
++    let n = EYE_SHIFTED.fetch_add(1, Ordering::Relaxed) + 1;
++    if n == 1 || n % 2000 == 0 {
++        tracing::warn!("VR EXPERIMENT: GPU eye shift: {n} per-view blocks shifted (last {address:#x})");
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -341,6 +510,99 @@ mod tests {
+         assert_eq!(classify(&c, &c), Some(Kind::Camera));
+     }
+ 
++    /// A per-view block as the title writes it, for `camera()`.
++    fn block() -> Vec<u8> {
++        let c = camera();
++        let mut v = view(&c);
++        v[3] = [0.0, 0.0, 0.0, 1.0];
++        let p = projection();
++        let vp = mul(&v, &p);
++        let mut rot = c;
++        rot[3] = [0.0, 0.0, 0.0, 1.0];
++        let mut b = vec![0u8; 0x1E0];
++        let mut put_m = |at: usize, m: &M4| {
++            for (k, x) in m.iter().flatten().enumerate() {
++                b[at + 4 * k..at + 4 * k + 4].copy_from_slice(&x.to_le_bytes());
++            }
++        };
++        put_m(0x000, &v);
++        put_m(0x040, &p);
++        put_m(0x080, &rot);
++        put_m(0x0E0, &v);
++        put_m(0x120, &p);
++        put_m(0x160, &vp);
++        put_m(0x1A0, &vp);
++        let mut row = |at: usize, r: [f32; 4]| {
++            for (k, x) in r.iter().enumerate() {
++                b[at + 4 * k..at + 4 * k + 4].copy_from_slice(&x.to_le_bytes());
++            }
++        };
++        row(0xC0, [-c[3][0], -c[3][1], -c[3][2], 1.0]);
++        row(0xD0, [c[3][0] - 1280.0, c[3][1] + 768.0, c[3][2], 0.0]);
++        b
++    }
++
++    fn matrix(b: &[u8], at: usize) -> M4 {
++        let mut m = [[0f32; 4]; 4];
++        for k in 0..16 {
++            m[k / 4][k % 4] = f(b, at + 4 * k);
++        }
++        m
++    }
++
++    #[test]
++    fn eye_shift_in_the_matrices_is_a_camera_moved_right() {
++        let mut b = block();
++        assert!(is_view_block(&b));
++        shift_block(&mut b, 0.032, b'm');
++        assert!(!is_view_block(&b), "a shifted block is not shifted again");
++        // The camera moved 3.2 cm right, rendered camera-relative to the old position.
++        let c = camera();
++        let mut eye = c;
++        for j in 0..3 {
++            eye[3][j] += 0.032 * c[0][j];
++        }
++        // A world point, camera-relative to the old position.
++        let world = [1210.0f32, -790.0, 41.0];
++        let q = [world[0] - c[3][0], world[1] - c[3][1], world[2] - c[3][2], 1.0];
++        let apply = |m: &M4, v: [f32; 4]| -> [f32; 4] {
++            let mut o = [0f32; 4];
++            for j in 0..4 {
++                o[j] = (0..4).map(|i| v[i] * m[i][j]).sum();
++            }
++            o
++        };
++        let want = apply(&mul(&view(&eye), &projection()), [world[0], world[1], world[2], 1.0]);
++        for at in [0x160, 0x1A0] {
++            let got = apply(&matrix(&b, at), q);
++            assert!((0..4).all(|j| (got[j] - want[j]).abs() < 1e-3), "{at:#x}: {got:?} vs {want:?}");
++        }
++        let got = apply(&matrix(&b, 0), q);
++        let want = apply(&view(&eye), [world[0], world[1], world[2], 1.0]);
++        assert!((0..4).all(|j| (got[j] - want[j]).abs() < 1e-3));
++    }
++
++    #[test]
++    fn eye_shift_in_the_positions_moves_them_along_right() {
++        let mut b = block();
++        let before = b.clone();
++        shift_block(&mut b, -0.032, b'p');
++        let (s, c) = 30f32.to_radians().sin_cos();
++        assert!((f(&b, 0xC0) - (f(&before, 0xC0) + 0.032 * c)).abs() < 1e-4);
++        assert!((f(&b, 0xD4) - (f(&before, 0xD4) - 0.032 * s)).abs() < 1e-4);
++        assert_eq!(&b[..0xC0], &before[..0xC0]);
++        assert_eq!(&b[0xE0..], &before[0xE0..]);
++    }
++
++    #[test]
++    fn parses_the_eye_file() {
++        assert_eq!(parse_eye("0.032 m"), (0.032, b'm'));
++        assert_eq!(parse_eye("-0.25 p\r\n"), (-0.25, b'p'));
++        assert_eq!(parse_eye("2"), (0.5, b'm'));
++        assert_eq!(parse_eye("junk"), (0.0, b'm'));
++        assert_eq!(parse_eye(""), (0.0, b'm'));
++    }
++
+     #[test]
+     fn camera_relative_is_oriented() {
+         let c = camera();
+diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
+index 791c9ee..87c9f87 100644
+--- a/crates/larp-gpu/src/draw.rs
++++ b/crates/larp-gpu/src/draw.rs
+@@ -3012,7 +3012,7 @@ impl State {
+         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+             return false;
+         };
+-        if crate::camfind::active() {
++        if crate::camfind::active() || crate::camfind::eye_active() {
+             self.camfind_tables(&p.stages, false);
+         }
+         if p.compute || p.mesh != mesh {
+@@ -4179,7 +4179,7 @@ impl State {
+             once!("dispatch: dropped, with a graphics pipeline");
+             return;
+         }
+-        if crate::camfind::active() {
++        if crate::camfind::active() || crate::camfind::eye_active() {
+             self.camfind_tables(&p.stages, true);
+         }
+         if !self.bind(list, p, true) {
+@@ -5066,8 +5066,14 @@ impl State {
+                     && address != 0
+                     && size != 0
+                 {
+-                    let place = format!("t{}+{}", u.slot, u.table_offset_dwords);
+-                    crate::camfind::scan(address, u64::from(size), &stage.shader.hash, &place, compute);
++                    // The eye shift first: the finder then sees what the card will read.
++                    if crate::camfind::eye_active() {
++                        crate::camfind::eye_view(address, u64::from(size));
++                    }
++                    if crate::camfind::active() {
++                        let place = format!("t{}+{}", u.slot, u.table_offset_dwords);
++                        crate::camfind::scan(address, u64::from(size), &stage.shader.hash, &place, compute);
++                    }
+                 }
+             }
+         }
+-- 
+2.56.0.windows.1
+

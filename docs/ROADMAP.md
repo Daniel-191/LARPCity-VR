@@ -10,14 +10,14 @@ This page is the full plan. Each phase says **why** it matters, **what to do**, 
 Phase 0  Foundations                 ██████████  done
 Phase 1  Prove the headset works     ██████████  done: tracking and stereo depth confirmed
 Phase 2  Read the game camera        ██████████  done: position, rotation and FOV sampled
-Phase 3  Find the real scene camera  ██░░░░░░░░  ◀ CURRENT BLOCKER
-Phase 4  Game picture in the headset ░░░░░░░░░░
+Phase 3  Find the real scene camera  ██████████  done: eye shift moves the picture with real parallax
+Phase 4  Game picture in the headset ░░░░░░░░░░  ◀ NEXT
 Phase 5  Real stereo (two eyes)      ░░░░░░░░░░
 Phase 6  Comfort and controls        ░░░░░░░░░░
 Phase 7  Easy install and release    ░░░░░░░░░░
 ```
 
-**The short version:** the VR side (OpenXR, Rift S, stereo camera maths) is built and tested in simulation. The hard part is the game side. LarpCity has no VR support, so we have to patch its runner (`larp.exe`) to (a) move the game camera per eye and (b) send the image to the headset. Our first attempt moved the wrong camera, so finding the *real* scene camera is the next job.
+**The short version:** the VR side (OpenXR, Rift S, stereo camera maths) is built and tested in simulation. The hard part is the game side. LarpCity has no VR support, so we have to patch its runner (`larp.exe`) to (a) move the game camera per eye and (b) send the image to the headset. Phase 3 found the camera the scene is really drawn with (a per-view constant block on the GPU side) and shifting it gives true parallax, so the next job is getting the game picture into the headset.
 
 ---
 
@@ -61,17 +61,17 @@ What exists today:
 
 **Done when:** we have the scene camera's world position and rotation for a known spot.
 
-## Phase 3 – Find the real scene camera 🔴 current blocker
+## Phase 3 – Find the real scene camera ✅
 
 **Why:** our eye-offset patch moved camera records the renderer doesn't actually draw from. We need the matrix the scene pass really reads. Details: [research/runner-findings.md](research/runner-findings.md).
 
 - [x] Write a **read-only** memory scanner that lists camera and view matrices at the sampled position. [`runner/camscan`](../runner/camscan/README.md) passed its fixture tests and found 1,548 candidates on its first live scan.
 - [x] Re-sample after moving the camera and keep the matrices that followed it. The [parked-car run](research/runner-findings.md#parked-car-follow-run-and-camera-writer) narrowed 1,411 matches to 518 across two turns and a tilt.
 - [x] Map a title-image camera candidate to a writer. The game fills the matrix at RVA `0x84DCE40` from a viewport's +0xC0 field and has two identified downstream copies.
-- [ ] Check the candidates in the runner source: the camera struct the game fills before rendering, or the GPU constant buffer `larp_gpu` uploads.
+- [x] Check the candidates in the runner source: the GPU constant buffer won (below).
 - [x] Retarget the eye-offset patch to the camera writer (patch `0005`, title+0x97DB60). **Result: the picture did not move** (0 px parallax at ±0.25 m); see [the run](research/runner-findings.md#camera-writer-experiment-result-9-december-2026).
-- [ ] Find the camera the scene pass reads on the GPU side: the world draws' constant buffers in `larp_gpu` (`draw.rs` `root_view`), where the runner already sees every draw.
-- [ ] Capture at `+0.032` and `-0.032` m with the car parked.
+- [x] Find the camera the scene pass reads on the GPU side. A read-only finder (patches `0006`–`0008`) found a 480-byte **per-view block** every world shader reads through its view table. The game renders camera-relative, so its matrices carry no translation.
+- [x] Shift the eye in that block, live from a file (patch `0009`). **Result: real parallax.** At ±0.25 m the van ~8 m away moves ∓37 px while far buildings stay put; at ±0.032 m it moves ∓4 px. See [the run](research/runner-findings.md#gpu-eye-shift-result-9-december-2026).
 
 **Done when:** the two captures differ, and a near pillar shifts against a distant landmark in **opposite** directions. That means we can steer one eye.
 
