@@ -1,10 +1,22 @@
-# LARPCity VR
+<p align="center">
+  <img src="docs/branding/project-icon.png" width="112" height="112" alt="">
+</p>
 
-Experimental headset support for **offline LarpCity free roam** on Windows. The Oculus Rift S shows the game on a floating 2D screen, and turning your head moves the in-game camera.
+<h1 align="center">LARPCity VR</h1>
 
-[Current status](#current-status) · [Install and run](#install-and-run) · [Roadmap](docs/ROADMAP.md) · [Report an issue](https://github.com/Daniel-191/LARPCity-VR/issues/new/choose)
+<p align="center"><strong>Head-tracked LarpCity free roam for the Oculus Rift S.</strong></p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-64--bit-0078D4" alt="Windows 64-bit">
+  <a href="#current-status"><img src="https://img.shields.io/badge/Status-Experimental-B7791F" alt="Status: experimental"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-536471" alt="License: GPL 3.0"></a>
+</p>
+
+<p align="center"><strong><a href="#install-and-run">Build and install the Rift S prototype</a></strong></p>
 
 ## Current status
+
+Play offline free roam on a floating 2D screen inside the Rift S. Turn your head to look around using the game's camera.
 
 | Feature | What to expect |
 | --- | --- |
