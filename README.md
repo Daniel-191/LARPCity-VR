@@ -1,60 +1,107 @@
-# LarpCity Rift S VR · 0.3
+<h1 align="center">LarpCity Rift S VR</h1>
 
-Offline free roam on Windows x64, targeting Daniel’s Oculus Rift S and LarpCity community runner. Story missions are outside scope. This checkpoint contains a headset probe, a standalone stereo sample, a VISE camera reader and reusable seated recenter math. The game and headset are still independent.
+<p align="center"><strong>An experimental seated VR camera for offline free roam in Grand Theft Auto VI.</strong><br>
+Built around one driving test: reverse the car, look over your shoulder, and keep steering independently.</p>
 
-## Play the v0.3 desktop prototype
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#controls">Controls</a> · <a href="#rift-s-and-vise">Rift S and VISE</a> · <a href="#development">Development</a> · <a href="#distribution-and-rights">Distribution and rights</a></p>
 
-Open **Free-Roam.html** directly in a desktop browser. Walk forward to the orange car's driver door with W, then press E to enter. W accelerates, S slows the car and then reverses it, A/D steer, and Space brakes. Drag or use arrow keys to look around. J/L lean sideways while seated. R centres your view and E exits alongside the stopped car. Stereo shows a separate image for each simulated eye.
+> [!IMPORTANT]
+> **v0.4.0 adds a standalone Windows OpenXR cockpit for the Rift S.** You can walk, drive and preview stereo in a standalone practice yard. Rendering the game world into the Rift S is the next integration milestone. The project targets offline free roam only. Story missions and online play are outside its scope.
 
-The yard is a synthetic camera test scene. The vehicle uses simple kinematics; cones and buildings are visual landmarks. Camera poses, seat height and eye spacing are fixtures. The simulated eye pair runs through the project's C cockpit code compiled to WebAssembly. The HTML embeds its runtime and assets so it can run offline. Real game rendering and Rift S tracking still need integration.
+## Quick start
 
-Project checkpoint: v0.3.0. For development, edit desktop/simulation.js (movement), desktop/camera.c (pose adapter) or desktop/display.js (input and drawing). Regenerate the single-file page with `python desktop/build.py /path/to/zig` using Zig 0.13.0. Run `node tests/desktop_test.cjs` to check the driving sequence and compiled camera. Run `python tests/desktop_browser.py /path/to/chromium` with Playwright installed to exercise the browser controls.
+1. Download the repository using **Code → Download ZIP** and extract it, or clone it locally.
+2. Open **[Free-Roam.html](Free-Roam.html)** from the extracted folder in a desktop browser. The prototype runs offline and includes its camera code. You can leave the headset unplugged.
+3. Walk forward to the orange car’s driver-side door and press **E**. Reverse with **S**, drag to look over your shoulder, then brake with **Space**. Once stopped, press **E** to step out beside the car.
 
-## Parked-car camera checkpoint
+For a closer look at the camera geometry, open **[Cockpit-Replay.html](Cockpit-Replay.html)** locally. Switch between *Neutral* and *Lean left* and compare the dashboard pillar against the distant sign in each eye.
 
-Open **Cockpit-Replay.html** in a desktop or phone browser. It contains five simulated poses, with separate views of the dashboard and a distant road sign. The same native C camera code generates every projection. Recentring from the turned pose restores the neutral view. Eye spacing and field of view in this fixture are illustrative.
+## Controls
 
-**src/cockpit.c** builds two world-to-eye matrices and separate off-centre projection matrices using each eye's supplied OpenXR pose and field of view. The vehicle seat anchor is independent of headset movement. A failed tracking or geometry check rejects the pair together. Inputs use metres, right-handed OpenXR coordinates and finite near/far planes; conversion from the actual runner coordinates belongs in the future renderer adapter.
+| Action | On foot | In the driver’s seat |
+| --- | --- | --- |
+| **W / S** | Walk forward / backward | Accelerate / slow down, then reverse |
+| **A / D** | Step left / right | Steer left / right |
+| **Drag or arrow keys** | Look around | Look independently of steering |
+| **J / L** | — | Lean left / right |
+| **E** | Enter near the driver’s door | Exit once stopped |
+| **Space** | — | Brake |
+| **R** | Level the view | Recenter head-look and lean |
+| **Stereo** | Toggle side-by-side views | Toggle side-by-side views |
 
-The v0.2.0 checkpoint is a local Git commit and tag. Remaining integration work includes obtaining actual runtime views at predicted display time, locating a supported per-eye game render path, mapping the game's units and axes, and submitting game images to the compositor. The v0.1 Windows tools below are still available for later.
+## Standalone VR cockpit
 
-## First run on Windows
+With the Rift S ready in your PC VR software, extract the complete project and run **[Run-VR-Cockpit.cmd](Run-VR-Cockpit.cmd)** from a writable folder. The application uses the active OpenXR runtime. Keep its console focused for keyboard controls. Sit facing forward at startup. Press **R** to reset the seat centre or **Q** to exit.
 
-1. Extract the whole archive to a writable folder. Connect the Rift S and confirm the Meta/Oculus PC software shows it as ready. Close other VR apps. Double-click **Check-Rift-S.cmd**. It uses the active OpenXR runtime, prints the runtime-reported headset name and both recommended eye texture sizes, and writes **rift-report.txt** alongside the script. It also looks for the earlier runner layout. For a custom folder, drag the runner's bin folder onto the script. A missing runner entry is independent of the headset result. No compiler or Python installation is needed.
-2. If the runtime connection fails, check the active OpenXR runtime setting in your PC VR software. If the runtime connects but headset detection fails, check the Rift S USB and DisplayPort status. The probe creates no session, so it does not show a scene.
-3. Optional visual test: start **Try-Stereo-Cubes.cmd**, put on the headset and lean sideways. The bundled Khronos hello_xr sample should show a tracked test scene. Close the sample before starting the game. The sample additionally imports the Vulkan loader and Microsoft Visual C++ x64 runtime even in D3D11 mode. If Windows reports a missing DLL, record its name. The probe can be run independently.
-4. Camera check: the script targets VISE v0.3.1 / game profile 1.0.2.1. Confirm your versions before using it. Copy **vise/rifts_camera.luau** into **%LOCALAPPDATA%\CNF-Larp-Community\bin\scripts\** (or scripts beside your larp.exe). The existing scripts/lib/menu_bridge.luau must be present. Open free roam and select **Extensions & Custom Menus → Rift S VR 0.1 → Sample game camera**. Turn the game camera and select again. The counter and yaw should change. The runner’s vise.log also records position, rotation and FOV. Remove this single script and restart to uninstall. No function keys are assigned.
+Look through the orange windscreen outline at the blue road markers. Lean sideways: the wheel should shift against the distant marker, with the scene staying fixed as you turn your head. The first accepted projection layer prints a confirmation in the console. If runtime startup fails, the console stays open with the failing operation or stage. The cockpit is a stationary synthetic scene; the interactive drive remains available in the desktop page.
 
-## Development handoff
+## Rift S and VISE
 
-The archive contains a Git working tree on main, with tags v0.1.0, v0.2.0 and v0.3.0. Keep future changes in this project. The headset probe is src/probe.c. Rebuild with build.cmd in an x64 Visual Studio Developer Command Prompt. src/seated_view.c converts each eye from OpenXR reference space into a recentered seated space, retaining eye separation and height changes. Call it only with valid tracked poses and normalized quaternions. Its axes are still OpenXR axes. The game-space scale, axes, cockpit anchor and camera ownership need on-device validation.
+| Component | What it does today | Verification |
+| --- | --- | --- |
+| Desktop free roam | Uses the C cockpit camera, compiled to WebAssembly, to calculate both eye views | Walk, enter, reverse, look, stop and exit tested in Chromium |
+| Windows x64 headset probe | Reports the active OpenXR runtime, headset name and recommended eye texture sizes | Cross-compiled. Physical Rift S test pending |
+| Standalone VR cockpit | Draws a parked wireframe cockpit using D3D11 and two OpenXR eye swapchains | Windows x64 build checked. Frame submission tested with a simulated runtime. Physical headset test pending |
+| VISE camera sampler | Reads game camera position, rotation and field of view on demand | Validated against VISE v0.3.1 and game profile 1.0.2.1. Live runner test pending |
+| In-game VR | Planned first scene is the view from a parked car | Requires a verified way to render both eyes at the same simulation time |
 
-Verification completed in the development workspace: cross-compiled the x64 Windows probe, checked its executable and DLL imports, ran the seated transform test, validated the Luau against the pinned VISE native profile, and exercised the menu through the real v0.3.1 bridge with mocked host calls. Windows loading, Rift S runtime behavior and the in-game menu require a machine test.
+<details>
+<summary><strong>Run the Windows headset checks</strong></summary>
 
-Next checkpoint: collect rift-report.txt, whether the cube scene tracks, two Rift S camera log samples, and your VISE/game versions. Then check the runner’s documented renderer interface for a way to render both eyes at one simulation time. An overlay or readable camera pose alone cannot provide that. Choose a graphics binding after identifying the runner backend. First integration target is a parked car with independent head-look and stable stereo. Confirm instrument-panel depth while leaning and ensure looking sideways does not turn the steering.
+1. Connect the Rift S and confirm the Meta/Oculus PC software reports it ready.
+2. Run [Check-Rift-S.cmd](Check-Rift-S.cmd) from the extracted folder. It writes `rift-report.txt` beside the script. If your runner uses a custom location, drag its `bin` folder onto the script.
+3. Run [Try-Stereo-Cubes.cmd](Try-Stereo-Cubes.cmd) for a standalone tracked scene using Khronos’s `hello_xr` sample. Close the sample before launching another VR application.
 
-## Reproduce local checks
+</details>
 
-Using the VISE v0.3.1 checkout and Luau CLI:
+<details>
+<summary><strong>Install or remove the VISE camera sampler</strong></summary>
+
+The sampler targets **VISE v0.3.1** with **game profile 1.0.2.1**. It expects the existing VISE helper at `scripts/lib/menu_bridge.luau`.
+
+1. Copy [rifts_camera.luau](vise/rifts_camera.luau) into the `scripts` folder beside your runner’s `larp.exe`. The default project layout uses `%LOCALAPPDATA%\CNF-Larp-Community\bin\scripts\`.
+2. In free roam, select **Extensions & Custom Menus → Rift S VR 0.1 → Sample game camera**. Turn the game camera and select it again. The sampler retains its original **0.1** menu label.
+3. Compare the two yaw readings. Full samples appear in `vise.log` beside the runner. To uninstall, remove `rifts_camera.luau` and restart the runner.
+
+</details>
+
+## Development
+
+The [cockpit camera](src/cockpit.c) takes a vehicle seat pose and two OpenXR eye poses. Each eye keeps its own position and field of view when the driver turns or recenters. The [desktop simulation](desktop/simulation.js) owns vehicle movement separately, so a glance out the side window cannot change the steering input.
+
+| Goal | From the repository root |
+| --- | --- |
+| Check the driving sequence and bundled camera | `node tests/desktop_test.cjs` |
+| Exercise browser controls with Playwright installed | `python tests/desktop_browser.py /path/to/chromium` |
+| Rebuild the standalone desktop page with Zig 0.13.0 | `python desktop/build.py /path/to/zig` |
+| Rebuild the Windows cockpit | Run `build-cockpit.cmd` in an x64 Visual Studio Developer Command Prompt with the Windows SDK |
+| Rebuild the Windows probe | Run `build.cmd` in an x64 Visual Studio Developer Command Prompt |
+
+The [headset frame loop](src/headset/frame.c) obtains both eye poses for the same predicted display time, composes them with the seat anchor and submits the images as a projection layer. Frames with invalid pose flags or a runtime instruction to skip rendering end with zero layers. The [D3D11 scene](src/headset/graphics.c) and [session lifecycle](src/headset/main.c) are separate from the camera math.
+
+Run the simulated frame-sequence regression from the repository root on a system with a C11 compiler:
+
 ```sh
-python /path/to/VISE/scripts/validate-luau-scripts.py --strict --check vise/rifts_camera.luau
-python tests/menu_test.py /path/to/luau /path/to/VISE/scripts/lib/menu_bridge.luau
-cc -std=c11 -Ivendor/include -Isrc src/seated_view.c tests/seated_test.c -lm -o seated_test
-./seated_test
+cc -std=c11 -Ivendor/include src/headset/frame.c src/cockpit.c src/seated_view.c tests/headset_frame_test.c -lm -o /tmp/rift-frame-test
+/tmp/rift-frame-test
 ```
 
-Build the cockpit checks and regenerate the browser replay from the repository root:
+**Roadmap.** First, confirm headset detection and in-game camera sampling on the target PC. Then verify that the runner can supply independent left- and right-eye images for one simulation frame. The first in-headset acceptance test is a parked car: lean towards the dashboard, check depth against a distant landmark, and turn your head while the steering stays centred.
 
-```sh
-cc -std=c11 -Ivendor/include -Isrc src/cockpit.c src/seated_view.c tests/cockpit_test.c -lm -o /tmp/cockpit-test
-/tmp/cockpit-test
-cc -std=c11 -Ivendor/include -Isrc src/cockpit.c src/seated_view.c tools/cockpit_replay.c -lm -o /tmp/cockpit-replay
-/tmp/cockpit-replay > Cockpit-Replay.html
-```
+## Distribution and rights
 
-## Dependencies
+> [!WARNING]
+> **Keep proprietary game and platform materials out of this repository.** This applies to commits, pull requests, release archives, issue attachments and download links. Do not submit game executables, extracted assets, audio, maps, decrypted packages, console firmware, keys, or instructions for bypassing access controls. Share a minimal reproduction, version numbers and relevant log lines instead.
 
-Khronos OpenXR 1.1.43 supplies the unmodified Windows x64 loader, import library, hello_xr sample and headers. The license is in vendor/share/doc/openxr/LICENSE. This project requests OpenXR 1.0. VISE supplies the menu bridge on the target PC.
+The v0.4.0 project contains the prototype, its synthetic practice yard, diagnostic tools and the third-party OpenXR components listed below. It includes **no GTA VI game files** and does not distribute the LarpCity runner. Users are responsible for obtaining any separately required software through authorised channels and complying with its terms.
 
-- https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/tag/release-1.1.43
-- https://github.com/letilav0/VISE/tree/v0.3.1
+This is an independent community project. Rockstar Games, Take-Two Interactive, Meta, Khronos and the VISE maintainers have no stated affiliation with or endorsement of it. Product and trademark names identify the intended software and hardware. Their use here grants no rights to the underlying games, brands or assets.
+
+| Third-party component | Use and attribution |
+| --- | --- |
+| [Khronos OpenXR 1.1.43](https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/tag/release-1.1.43) | The distribution includes OpenXR headers, the Windows loader and import library, and the upstream `hello_xr` sample. Preserve the [bundled licence](vendor/share/doc/openxr/LICENSE) and notices when redistributing these components. |
+| [VISE v0.3.1](https://github.com/letilav0/VISE/tree/v0.3.1) | The Luau sampler uses the menu bridge supplied by the user’s VISE installation. Refer to the upstream project for its terms. |
+
+The bundled OpenXR licence applies to its covered components. This repository does not currently specify a separate licence for the project’s original code.
+
+**Rights concerns.** To flag a specific file, identify its repository path and the material at issue. Please keep personal contact information and proprietary evidence out of public issues. Rights holders seeking formal removal can use [GitHub’s DMCA takedown process](https://docs.github.com/en/site-policy/content-removal-policies/dmca-takedown-policy).
