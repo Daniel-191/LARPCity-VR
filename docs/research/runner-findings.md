@@ -105,6 +105,19 @@ The first record has an identified input and two downstream copies. The scan est
 
 **Next check.** Trace which viewport supplies the second argument to `0x97DB60` on the world-rendering path. On the runner side, `crates/larp-gpu/src/draw.rs::root_view` resolves a title buffer address for a draw's root constant-buffer view. Correlating a world draw's bound range and matrix contents with the same frame's camera would distinguish the scene consumer from copies used by other passes.
 
+## Camera writer experiment: result (9 December 2026)
+
+**The rendered view did not move.** Patch [`0005`](../../runner/patches/0005-LOCAL-VR-EXPERIMENT-eye-offset-on-the-title-s-camera.patch) (runner branch `vr/camera-writer-offset`, commit `45f1561`, larp.exe SHA-256 `6DC3…64DF`) detours title+0x97DB60. That function's only caller (`0x97DB10`) tail-jumps in with two register arguments: an object and a viewport. The function reads the viewport camera at +0xC0..+0xFF once, directly and through `0x980910`, and reads only near, far, FOV and flag scalars besides (+0x6D0..+0x716). The hook moves the position row along the right row for the duration of the call and restores it afterwards.
+
+What the run showed (official 1.0.2.1 profile, frame generation off, car parked):
+- The hook was placed at start-up and called **once per game tick**, always with the heap viewport `0x11ee02a00`.
+- With the offset set, 240 calls were shifted, and the log confirms each offset change at a known tick.
+- Captures at 0, 0, +0.25, −0.25, +0.032, −0.032 and 0 m were compared by measuring the horizontal shift of the parked car (x 800–1100, y 620–900 of the 1920×1080 capture) and of a distant building and towers. Every pair, including +0.25 against −0.25 m, gave **0 px** for both the near car and the far buildings. The two 0 m baselines also gave 0 px. Passing traffic changes the frames, but not where the parked car sits.
+
+**Conclusion.** Neither the frame's viewport records (0001–0004) nor everything 0x97DB60 derives within its call steers the picture. The scene pass takes its camera from somewhere else, or from a copy made at a different time.
+
+**Next step.** Work from the GPU side, where the runner sees every draw: find the constant-buffer range bound to a world draw (`crates/larp-gpu/src/draw.rs` `root_view`) that holds the camera's view or view-projection for the frame, and offset it there. That avoids having to know which of the game's many CPU-side copies the renderer reads.
+
 ## Experimental install on the target PC
 
 The official runner has since been restored (verified SHA-256 `81C91BD9CB52651537B29D1D1E05B83B15B553514357D7AD21EEED4DB2C8F897`). The following describes the earlier experimental installation:

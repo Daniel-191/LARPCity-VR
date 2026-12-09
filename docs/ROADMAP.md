@@ -69,7 +69,8 @@ What exists today:
 - [x] Re-sample after moving the camera and keep the matrices that followed it. The [parked-car run](research/runner-findings.md#parked-car-follow-run-and-camera-writer) narrowed 1,411 matches to 518 across two turns and a tilt.
 - [x] Map a title-image camera candidate to a writer. The game fills the matrix at RVA `0x84DCE40` from a viewport's +0xC0 field and has two identified downstream copies.
 - [ ] Check the candidates in the runner source: the camera struct the game fills before rendering, or the GPU constant buffer `larp_gpu` uploads.
-- [ ] Retarget the eye-offset patch to the best candidate (new patch `0005`).
+- [x] Retarget the eye-offset patch to the camera writer (patch `0005`, title+0x97DB60). **Result: the picture did not move** (0 px parallax at ±0.25 m); see [the run](research/runner-findings.md#camera-writer-experiment-result-9-december-2026).
+- [ ] Find the camera the scene pass reads on the GPU side: the world draws' constant buffers in `larp_gpu` (`draw.rs` `root_view`), where the runner already sees every draw.
 - [ ] Capture at `+0.032` and `-0.032` m with the car parked.
 
 **Done when:** the two captures differ, and a near pillar shifts against a distant landmark in **opposite** directions. That means we can steer one eye.

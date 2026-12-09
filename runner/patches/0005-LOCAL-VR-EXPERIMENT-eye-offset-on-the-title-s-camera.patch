@@ -1,0 +1,245 @@
+From 45f156183016f8708b43628e7abf1a09f85ff671 Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 17:31:38 +0000
+Subject: [PATCH] LOCAL VR EXPERIMENT: eye offset on the title's camera writer
+ (0x97DB60)
+
+The writer reads a viewport's camera at +0xC0 once and derives its view
+and projection from it. Shift the position row along the right axis for
+the call only, then restore it. LARP_EYE_OFFSET_HOOK=frame keeps the
+earlier frame-begin experiment.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/larp/src/eyeoffset.rs | 123 +++++++++++++++++++++++++++++++++++++
+ apps/larp/src/hooks.rs     |  53 ++++++++++++++++
+ apps/larp/src/run.rs       |   1 +
+ 3 files changed, 177 insertions(+)
+
+diff --git a/apps/larp/src/eyeoffset.rs b/apps/larp/src/eyeoffset.rs
+index d4a2577..0ec9f1a 100644
+--- a/apps/larp/src/eyeoffset.rs
++++ b/apps/larp/src/eyeoffset.rs
+@@ -199,6 +199,92 @@ fn source() -> Option<&'static Source> {
+         .as_ref()
+ }
+ 
++/// Whether the experiment is on (`LARP_EYE_OFFSET_FILE` or `LARP_EYE_OFFSET_M` set).
++pub fn enabled() -> bool {
++    source().is_some()
++}
++
++/// `LARP_EYE_OFFSET_HOOK=frame` selects the earlier experiment (viewport
++/// records and slot viewports at frame begin, shown not to move the
++/// picture). Otherwise the camera writer hook is used.
++pub fn frame_mode() -> bool {
++    static FRAME: OnceLock<bool> = OnceLock::new();
++    *FRAME.get_or_init(|| std::env::var("LARP_EYE_OFFSET_HOOK").is_ok_and(|v| v.eq_ignore_ascii_case("frame")))
++}
++
++/// The camera writer experiment (`hooks.rs` `camera_writer`): the title's
++/// function at 0x97DB60 (build 1.0.2.1) reads a viewport's camera at +0xC0
++/// once and builds its view and projection from it. Moving the position row
++/// only while that call runs moves everything the call derives, and leaves
++/// the viewport as the camera system wrote it.
++pub mod writer {
++    use super::*;
++    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
++
++    static METRES_BITS: AtomicU32 = AtomicU32::new(0);
++    static CALLS: AtomicU64 = AtomicU64::new(0);
++    static SHIFTED: AtomicU64 = AtomicU64::new(0);
++
++    /// The offset to apply now, re-read from the file every 30 calls.
++    pub fn metres(tick: Option<u32>) -> f32 {
++        let Some(source) = source() else { return 0.0 };
++        let calls = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
++        let old = f32::from_bits(METRES_BITS.load(Ordering::Relaxed));
++        let now = match source {
++            Source::Fixed(v) => *v,
++            Source::File(path) if calls % 30 == 1 => std::fs::read_to_string(path).map(|t| parse_offset(&t)).unwrap_or(0.0),
++            Source::File(_) => old,
++        };
++        if now != old || calls == 1 {
++            METRES_BITS.store(now.to_bits(), Ordering::Relaxed);
++            tracing::warn!(
++                "VR EXPERIMENT: camera writer offset now {now} m (was {old} m) at game tick {}",
++                tick.map_or("unknown".into(), |t| t.to_string())
++            );
++        }
++        now
++    }
++
++    /// Counts a call and logs a summary every 600 calls.
++    pub fn note(viewport: usize, shifted: bool, tick: Option<u32>) {
++        let s = if shifted { SHIFTED.fetch_add(1, Ordering::Relaxed) + 1 } else { SHIFTED.load(Ordering::Relaxed) };
++        let calls = CALLS.load(Ordering::Relaxed);
++        if calls == 1 || calls % 600 == 0 {
++            tracing::warn!(
++                "VR EXPERIMENT: camera writer called {calls} times, {s} shifted; last viewport {viewport:#x}, offset {} m, game tick {}",
++                f32::from_bits(METRES_BITS.load(Ordering::Relaxed)),
++                tick.map_or("unknown".into(), |t| t.to_string())
++            );
++        }
++    }
++
++    /// Moves the camera at +0xC0 of `bytes` `metres` along its right row if
++    /// it is a real in-game camera. Returns the position row as it was, to
++    /// put back with [`restore`].
++    pub fn shift(bytes: &mut [u8], metres: f32) -> Option<[f32; 4]> {
++        let camera = read(bytes, CAMERA);
++        if metres == 0.0 || !real_camera(&camera) {
++            return None;
++        }
++        let mut moved = camera;
++        for j in 0..3 {
++            moved[3][j] += metres * camera[0][j];
++        }
++        write(bytes, CAMERA, &moved);
++        Some(camera[3])
++    }
++
++    /// Puts back the position row [`shift`] moved, unless the title wrote a
++    /// new camera meanwhile (then that one stays).
++    pub fn restore(bytes: &mut [u8], metres: f32, was: [f32; 4]) {
++        let mut now = read(bytes, CAMERA);
++        if (0..3).all(|j| near(now[3][j], was[j] + metres * now[0][j])) {
++            now[3] = was;
++            write(bytes, CAMERA, &now);
++        }
++    }
++}
++
+ /// A rigid camera that is not the identity and stands away from the
+ /// world's origin: what an in-game camera looks like.
+ pub fn real_camera(c: &M4) -> bool {
+@@ -219,6 +305,9 @@ struct State {
+ /// Called after the title refreshed the slot viewports. `viewports` are
+ /// their addresses (zero for none); `tick` is the game tick for the log.
+ pub fn after_refresh(viewports: &[usize], tick: Option<u32>) {
++    if !frame_mode() {
++        return;
++    }
+     let Some(source) = source() else { return };
+     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+     let mut s = STATE
+@@ -362,6 +451,40 @@ mod tests {
+         assert!(real_camera(&camera()));
+     }
+ 
++    #[test]
++    fn writer_shift_moves_only_the_position_and_restores_it() {
++        let mut b = viewport();
++        let before = b.clone();
++        let was = writer::shift(&mut b, 0.032).expect("a real camera is shifted");
++        let cam = read(&b, CAMERA);
++        let (s, c) = 30f32.to_radians().sin_cos();
++        assert!(near(cam[3][0], 10.0 + 0.032 * c) && near(cam[3][1], 20.0 + 0.032 * s) && near(cam[3][2], 5.0));
++        assert_eq!(&b[..CAMERA + 48], &before[..CAMERA + 48], "only the position row changes");
++        assert_eq!(&b[CAMERA + 64..], &before[CAMERA + 64..], "nothing after the camera changes");
++        writer::restore(&mut b, 0.032, was);
++        assert_eq!(b, before);
++    }
++
++    #[test]
++    fn writer_restore_keeps_a_camera_the_title_wrote_meanwhile() {
++        let mut b = viewport();
++        let was = writer::shift(&mut b, 0.032).unwrap();
++        let mut fresh = camera();
++        fresh[3] = [50.0, 60.0, 7.0, 1.0];
++        write(&mut b, CAMERA, &fresh);
++        writer::restore(&mut b, 0.032, was);
++        assert_eq!(read(&b, CAMERA)[3], [50.0, 60.0, 7.0, 1.0]);
++    }
++
++    #[test]
++    fn writer_leaves_loading_screens_and_zero_offsets_alone() {
++        let mut b = viewport();
++        assert!(writer::shift(&mut b, 0.0).is_none());
++        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
++        write(&mut b, CAMERA, &identity);
++        assert!(writer::shift(&mut b, 0.032).is_none());
++    }
++
+     #[test]
+     fn rejects_a_non_camera() {
+         assert!(classify(&vec![0u8; SIZE]).is_none());
+diff --git a/apps/larp/src/hooks.rs b/apps/larp/src/hooks.rs
+index 4a63a62..ef3054c 100644
+--- a/apps/larp/src/hooks.rs
++++ b/apps/larp/src/hooks.rs
+@@ -1108,6 +1108,59 @@ fn eye_offset_frame() {
+     crate::eyeoffset::after_refresh(&viewports, crate::subrender::game_tick());
+ }
+ 
++/// LOCAL VR EXPERIMENT: the title's camera writer (build 1.0.2.1
++/// title+0x97DB60, two arguments: an object and the viewport it reads the
++/// camera from) as it was.
++static CAMERA_WRITER: AtomicUsize = AtomicUsize::new(0);
++const CAMERA_WRITER_RVA: usize = 0x97_DB60;
++/// Its first instructions: push r15; push r14; push r13 (no relative operand).
++const CAMERA_WRITER_ENTRY: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55];
++/// The build the RVA is for (`larp_game::hooks` 1.0.2.1).
++const CAMERA_WRITER_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
++
++/// In place of the camera writer: the viewport's camera moved sideways by the
++/// experiment's offset for the call only (`crate::eyeoffset::writer`). The
++/// title's other two register arguments are passed on untouched.
++extern "system" fn camera_writer(object: usize, viewport: usize, r8: usize, r9: usize) -> u64 {
++    // SAFETY: the function as it was.
++    let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(CAMERA_WRITER.load(Ordering::Acquire)) };
++    let tick = crate::subrender::game_tick();
++    let metres = crate::eyeoffset::writer::metres(tick);
++    if viewport == 0 || metres == 0.0 {
++        crate::eyeoffset::writer::note(viewport, false, tick);
++        return original(object, viewport, r8, r9);
++    }
++    // SAFETY: the title's viewport, 0x730 bytes, that the call is about to read.
++    let bytes = unsafe { std::slice::from_raw_parts_mut(viewport as *mut u8, 0x730) };
++    let was = crate::eyeoffset::writer::shift(bytes, metres);
++    crate::eyeoffset::writer::note(viewport, was.is_some(), tick);
++    let result = original(object, viewport, r8, r9);
++    if let Some(was) = was {
++        // SAFETY: as above; the call has returned.
++        crate::eyeoffset::writer::restore(unsafe { std::slice::from_raw_parts_mut(viewport as *mut u8, 0x730) }, metres, was);
++    }
++    result
++}
++
++/// LOCAL VR EXPERIMENT: places [`camera_writer`] when the eye offset is
++/// asked for (`LARP_EYE_OFFSET_FILE` or `LARP_EYE_OFFSET_M`) on build 1.0.2.1.
++/// Call before the title runs.
++pub fn camera_writer_offset(blake3_hex: &str, base: usize) {
++    if !crate::eyeoffset::enabled() || crate::eyeoffset::frame_mode() {
++        return;
++    }
++    if !blake3_hex.eq_ignore_ascii_case(CAMERA_WRITER_BUILD) {
++        tracing::warn!("VR EXPERIMENT: camera writer hook is only for build 1.0.2.1; not placed");
++        return;
++    }
++    // SAFETY: this exact image (its hash), mapped at `base`; the detour
++    // compares the bytes it displaces; no title code runs yet.
++    match unsafe { larp_loader::detour(base + CAMERA_WRITER_RVA, CAMERA_WRITER_ENTRY, &[], camera_writer as *const () as usize, &CAMERA_WRITER) } {
++        Ok(()) => tracing::warn!("VR EXPERIMENT: camera writer hooked at title+{CAMERA_WRITER_RVA:#x}"),
++        Err(e) => tracing::warn!("VR EXPERIMENT: camera writer at title+{CAMERA_WRITER_RVA:#x} not hooked: {e}"),
++    }
++}
++
+ /// Detours the title's in-game tick and its render thread's posting of a
+ /// frame's token item in the image at `base`, if it is a build we have them
+ /// for: the driver's low latency mode then decides when a frame's
+diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
+index 8d4e18a..69b2014 100644
+--- a/apps/larp/src/run.rs
++++ b/apps/larp/src/run.rs
+@@ -235,6 +235,7 @@ pub fn run(
+     crate::hooks::render_phases(&hash, image.base());
+     crate::hooks::render_phases_create(&hash, image.base());
+     crate::hooks::reflex(&hash, image.base());
++    crate::hooks::camera_writer_offset(&hash, image.base());
+     crate::hooks::global_tables(&hash, image.base());
+     crate::hooks::descriptor_tables(&hash, image.base());
+     crate::hooks::wcheap_final(&hash, image.base());
+-- 
+2.56.0.windows.1
+
