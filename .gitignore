@@ -68,3 +68,5 @@ dumps/
 # --- Local runner diagnostics: never commit ---
 larp-vr-report.txt
 captures/
+camscan-last.txt
+camscan-candidates.txt

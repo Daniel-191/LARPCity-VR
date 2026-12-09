@@ -65,7 +65,7 @@ What exists today:
 
 **Why:** our eye-offset patch moved camera records the renderer doesn't actually draw from. We need the matrix the scene pass really reads. Details: [research/runner-findings.md](research/runner-findings.md).
 
-- [ ] Write a **read-only** memory scanner (new tool in `runner/`) that lists every 4×4 matrix in `larp.exe` memory whose position matches the Phase 2 sample.
+- [x] Write a **read-only** memory scanner (new tool in `runner/`) that lists every 4×4 matrix in `larp.exe` memory whose position matches the Phase 2 sample. Done: [`runner/camscan`](../runner/camscan/README.md), tested against a fake process; not yet run on the game.
 - [ ] Re-sample after moving the camera; keep only matrices that followed it.
 - [ ] Check the candidates in the runner source: the camera struct the game fills before rendering, or the GPU constant buffer `larp_gpu` uploads.
 - [ ] Retarget the eye-offset patch to the best candidate (new patch `0005`).

@@ -18,6 +18,7 @@ cl /nologo /std:c11 /W3 /Ivendor\include /Isrc src\seated_view.c tests\seated_te
 build\seated_test.exe || goto fail
 node tests\desktop_test.cjs || goto fail
 cargo test --release --manifest-path runner\probe\Cargo.toml || goto fail
+cargo test --release --manifest-path runner\camscan\Cargo.toml || goto fail
 echo All Windows build checks passed.
 popd
 exit /b 0

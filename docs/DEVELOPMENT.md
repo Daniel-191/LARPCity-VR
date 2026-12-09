@@ -31,6 +31,7 @@ How the code fits together, and how to build and test it. For *what* to work on 
 | `desktop/` | Browser demo sources; `build.py` bundles them into `Play/Free-Roam.html`. `cockpit_replay.c` generates `Play/Cockpit-Replay.html` |
 | `vise/` | In-game Luau camera sampler for VISE |
 | `runner/probe/` | Rust tool that inspects the LarpCity runner |
+| `runner/camscan/` | Read-only scanner that finds the live scene camera in a running `larp.exe` |
 | `runner/patches/` | Experimental patches for the LarpCity runner source |
 | `runner/staging/` | Scripts to run a patched runner from a safe copy |
 | `scripts/` | Windows build and test scripts |
@@ -52,6 +53,7 @@ All commands run from the repository root.
 | Rebuild `bin\rift-cockpit.exe` | `scripts\build-cockpit.cmd` in an x64 VS Developer Command Prompt |
 | Rebuild `bin\rift-probe.exe` | `scripts\build-probe.cmd` in an x64 VS Developer Command Prompt |
 | Probe the installed runner (read-only) | `cargo run --release --manifest-path runner/probe/Cargo.toml -- --out larp-vr-report.txt` |
+| Build the camera scanner | `cargo build --release --manifest-path runner/camscan/Cargo.toml`, then see [its README](../runner/camscan/README.md) |
 
 The runner probe defaults to `%LOCALAPPDATA%\CNF-Larp-Community`, or takes the runner folder as an argument. Its report is git-ignored because it contains machine details.
 
