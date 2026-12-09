@@ -11,13 +11,13 @@ Phase 0  Foundations                 ██████████  done
 Phase 1  Prove the headset works     ██████████  done: tracking and stereo depth confirmed
 Phase 2  Read the game camera        ██████████  done: position, rotation and FOV sampled
 Phase 3  Find the real scene camera  ██████████  done: eye shift moves the picture with real parallax
-Phase 4  Game picture in the headset ░░░░░░░░░░  ◀ NEXT
-Phase 5  Real stereo (two eyes)      ░░░░░░░░░░
+Phase 4  Game picture in the headset ██████████  done: floating screen, head look turns the game camera
+Phase 5  Real stereo (two eyes)      ░░░░░░░░░░  ◀ NEXT
 Phase 6  Comfort and controls        ░░░░░░░░░░
 Phase 7  Easy install and release    ░░░░░░░░░░
 ```
 
-**The short version:** the VR side (OpenXR, Rift S, stereo camera maths) is built and tested in simulation. The hard part is the game side. LarpCity has no VR support, so we have to patch its runner (`larp.exe`) to (a) move the game camera per eye and (b) send the image to the headset. Phase 3 found the camera the scene is really drawn with (a per-view constant block on the GPU side) and shifting it gives true parallax, so the next job is getting the game picture into the headset.
+**The short version:** the VR side (OpenXR, Rift S, stereo camera maths) is built and tested in simulation. The hard part is the game side. LarpCity has no VR support, so we have to patch its runner (`larp.exe`) to (a) move the game camera per eye and (b) send the image to the headset. Phase 3 found the camera the scene is really drawn with (a per-view constant block on the GPU side) and shifting it gives true parallax, and Phase 4 put the game picture into the Rift S with head look through the game's own camera, so the next job is real stereo.
 
 ---
 
@@ -75,15 +75,15 @@ What exists today:
 
 **Done when:** the two captures differ, and a near pillar shifts against a distant landmark in **opposite** directions. That means we can steer one eye.
 
-## Phase 4 – Game picture in the headset (mono) ⬜
+## Phase 4 – Game picture in the headset (mono) ✅
 
 **Why:** get *something* into the Rift S early, even flat, to work on tracking, pacing and comfort in parallel with stereo.
 
 - [x] In the runner fork, start an OpenXR session using the game's D3D12 device (`XR_KHR_D3D12_enable`). Patch `0010`: a C bridge with the loader loaded at run time, retried every 5 s, the game unaffected on failure.
 - [x] At `Host::present` (`crates/larp-gpu/src/host.rs`), copy the frame into an OpenXR swapchain beside the normal window copy (via three textures of our own and a queue of our own, behind the game's graphics fence).
 - [x] Show it first as a large floating screen (quad layer). **Passed on 9 Dec 2026:** the game shows in the Rift S at 80 fps, the screen stays put in the room, the game runs normally. Settings (screen placement, size, distance, colour) are read live from `vr.txt`.
-- [ ] **Colour:** the picture looks bland with an sRGB swapchain and too bright with a linear one. Add a small colour pass with live brightness, contrast and saturation.
-- [ ] Feed headset rotation into the game camera so looking around works. **Turning the GPU per-view block failed:** black sky, smeared buildings (temporal anti-aliasing), missing scenery (culling), because only the world shaders saw the turn. Next: turn the game's own camera, the one its controls move, so every pass agrees.
+- [x] **Colour:** bland with a plain sRGB copy, too bright with a linear one. Patch `0011` draws the picture through a colour pass with live controls. **Passed on 9 Dec 2026:** "perfect" at `contrast = 1.25`, `saturation = 1.45`, `gamma = 1.1`, drawn at half size (1920×1080).
+- [x] Feed headset rotation into the game camera so looking around works. Turning the GPU per-view block failed (black sky, smeared buildings, missing scenery). Patch `0011` adds the head's turn to the game's own look input instead, as the mouse camera does. **Passed on 9 Dec 2026:** the view turns with the head, with the sky, anti-aliasing and scenery intact. The tested settings are in [`runner/vr.example.txt`](../runner/vr.example.txt).
 - [x] Reuse `src/headset/frame.c`'s logic (one predicted display time, no new head turn from untracked poses), ported to Rust.
 
 **Done when:** the game shows in the headset and head look turns the in-game view.

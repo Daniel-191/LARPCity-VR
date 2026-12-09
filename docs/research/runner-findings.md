@@ -179,6 +179,19 @@ In game (game picture 3840×2160, format 28, swapchain format 29, then 28):
 - **Head look by turning the per-view block (`camfind::look_block`) failed.** The turn reached the game (about 1,400 blocks turned a second; logged yaw −34.9°, pitch 4.6°), and the main scenery followed the head. But the capture shows a black sky over most of the picture, smeared and doubled building windows (the temporal anti-aliasing reprojects with the unturned camera), and scenery missing where the game's own culling did not expect the camera to look. It also coincided with 31 `larp_gpu::regions` errors ("title memory read inside a buffer the GPU owns"). With `look = off` the picture recovered at once.
 - **Conclusion:** the per-view block is fine for small eye shifts but not for turning the camera. Head look has to turn the game's own camera, before the game derives its sky, culling and history from it.
 
+## Head look through the game camera and the colour pass: result (9 December 2026)
+
+Patch `0011` (runner `vr/phase4-headset` at `3bf05cd`):
+- **`look = game`:** `larp_hle::mousehook` hooks `look_pull` (title `0x140e4e3d0`), which fills each look camera's `LookInputBlock` with heading and pitch deltas in radians (left and up positive). The hook is now placed whenever `LARP_VR_FILE` is set, mouse or not. After the game's own call, `larp_gpu::vr::take_game_turn` adds the head's turn since that camera's last call and marks the block "looked lately" (`+0x8C`, `+0x90`, `+0x94`), as the mouse does. Recentring, pausing the session or changing the mode re-bases each camera, so it never jumps.
+- **Colour pass:** the picture is drawn into the swapchain image (8-bit sRGB) with `(v - 0.5) * contrast + 0.5 + brightness`, then saturation about the Rec. 709 luma, then `pow(v, gamma)`, then sRGB decoding for the sRGB target. A test on the PC's card reads the pixels back: the defaults leave the picture unchanged. `scale` sets the image size (0.5 gives 1920×1080 from 3840×2160).
+
+In game:
+- The colour went from "still a bit dull" (contrast 1.1, saturation 1.2) to **"perfect"** at `contrast = 1.25`, `saturation = 1.45`, `gamma = 1.1`, brightness 0.
+- **Head look works.** The game camera took about 30 turns a second (once per game tick); logged yaw −31.4°, pitch 51.9°. A capture with it on shows the sky, a clean picture without smearing, full scenery and the HUD. The headset ran at about 83 fps with almost no skipped frames, using `screen = frame`.
+- The third-person camera orbits the player rather than turning at the eye, so head look is a look-around, not yet a seated VR view. The game also limits pitch, so a large head pitch is cut off. Phases 5 and 6 handle stereo and the seat view.
+
+The settings file that passed is [`runner/vr.example.txt`](../../runner/vr.example.txt).
+
 ## Experimental install on the target PC
 
 The official runner has since been restored (verified SHA-256 `81C91BD9CB52651537B29D1D1E05B83B15B553514357D7AD21EEED4DB2C8F897`). The following describes the earlier experimental installation:
