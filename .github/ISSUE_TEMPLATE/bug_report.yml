@@ -1,0 +1,75 @@
+name: Bug report
+description: Something in the prototype, headset probe or VISE sampler isn't working
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this.
+        **Do not attach game files, extracted assets, executables, keys or links to them.** Share version numbers and relevant log lines instead.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Desktop free roam (Free-Roam.html)
+        - Cockpit replay (Cockpit-Replay.html)
+        - Rift S headset probe (Check-Rift-S.cmd)
+        - Stereo cubes sample (Try-Stereo-Cubes.cmd)
+        - VISE camera sampler (rifts_camera.luau)
+        - Build scripts / tests
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: LarpCity VR version
+      placeholder: e.g. v0.3.0 or commit SHA
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Free-Roam.html
+        2. Walk to the car and press E
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Fill in whatever applies.
+      value: |
+        - OS:
+        - Browser (desktop prototype):
+        - Headset + runtime (e.g. Rift S, Meta/Oculus PC app version):
+        - VISE version / game profile:
+        - GPU:
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Paste from rift-report.txt, vise.log or the browser console. Remove any personal paths or usernames.
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and this isn't a duplicate.
+          required: true
+        - label: This report contains no proprietary game files, assets or links to them.
+          required: true
