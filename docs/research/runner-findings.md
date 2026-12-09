@@ -192,6 +192,23 @@ In game:
 
 The settings file that passed is [`runner/vr.example.txt`](../../runner/vr.example.txt).
 
+## Stereo from depth (route A): result (9 December 2026)
+
+Patches `0012`–`0016` (runner `vr/phase4-headset` at `5d0972f`):
+- **Inputs:** at the game's upscaler dispatch (`dlss.rs` calls `dlssfg::dispatched`, also with frame generation off) the depth is copied into a ring of four textures of ours, typeless so a shader can read it. The game's depth is `R32G8X24_TYPELESS` (format 19), reversed, near 0.05, far about 9400; at 1920×1080 it is 960×544. The copy joins the present that follows its list's submission. The HUD-less colour (`hudless.rs`) is kept too when it exists.
+- **Warp:** per eye, a point at distance z moves on the screen by `e(1 − D/z)` (e: half the eye distance times `depth`, D: the screen's distance); in picture widths `a − b/z` with `a = e/width`, `b = eD/width`. The fast method (default) filters the depth into short ramps at edges, marches from the nearest shift to the farthest and takes the first surface met, then bisects; the search method keeps exact edges but sparkles on thin things. The pass runs once per game frame into a texture of ours; each headset frame copies it.
+- **Checks on the PC's card:** a near block and far background, a slope, the game's depth formats, the game's own numbers for both eyes, and the saved files.
+
+In the headset:
+- **Judder at 4K:** the game ran at about 30 fps whatever stereo did, with the card 80–97% busy. At 1920×1080 it is smooth. The headset image then needs `scale = 1`.
+- **Fence and tree sparkle, white streaks:** the first method filled gaps with the farthest point of the row (the sky). Filtering the depth and taking the first surface fixed it.
+- **The screen's size jumped (3.7 m, 4.5 m, 1.05 m):** the fit width briefly also took its x scale from the upscaler dispatch's field of view, which differs. Pinned with `width = 3.81`; the code now reads the camera block only.
+- **Flat picture:** in the fast method, the left eye's march started on the wrong side of zero and shifted the whole left picture by nearly one amount. Saved frames showed the eyes about 50 px apart everywhere (right eye left of left), while `view = depth` showed the shader reading the right distances. Fixed in `0016`; a saved frame then fits 31.8 − 78.5/z px, against 32.3 − 80.6/z designed.
+- **Close things:** in a car the dashboard and wheel are 0.3–0.8 m away. At true scale they need large shifts and smear at their edges. `closest = 1.2` makes them clean but flat; `0.7` and `depth = 2` were rejected. The user kept `depth = 1`, `closest = 0.5`.
+- **HUD:** at 1920×1080 the HUD-less capture finds no copy (`without HUD false`), so the minimap is warped with the scene.
+
+The settings that passed are in [`runner/vr.example.txt`](../../runner/vr.example.txt).
+
 ## Experimental install on the target PC
 
 The official runner has since been restored (verified SHA-256 `81C91BD9CB52651537B29D1D1E05B83B15B553514357D7AD21EEED4DB2C8F897`). The following describes the earlier experimental installation:

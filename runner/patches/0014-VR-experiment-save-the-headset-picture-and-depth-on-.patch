@@ -1,0 +1,465 @@
+From 0d4407b477f2647daea5d180c9fcde3e65941e05 Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 21:46:53 +0000
+Subject: [PATCH 14/16] VR experiment: save the headset picture and depth on
+ request
+
+A changed dump value in the settings file saves the headset picture
+(both eyes) and the frame's depth as distance beside the file, with the
+depth's spread in the log, to check stereo from outside the headset.
+Tested on the card with the game's depth format (R32G8X24).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/larp-gpu/src/vr.rs | 344 +++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 335 insertions(+), 9 deletions(-)
+
+diff --git a/crates/larp-gpu/src/vr.rs b/crates/larp-gpu/src/vr.rs
+index 71f999a..dc58409 100644
+--- a/crates/larp-gpu/src/vr.rs
++++ b/crates/larp-gpu/src/vr.rs
+@@ -19,6 +19,8 @@
+ //! pitch = 1
+ //! roll = 0               # block look only
+ //! recenter = 0           # change the value to recentre
++//! dump = 0               # change the value to save the headset picture and
++//!                        # the depth beside this file (to check stereo)
+ //! srgb = on              # the headset image's format (off: linear)
+ //! colour = on            # draw the picture with the colour controls below
+ //!                        # (off: a plain copy at full size)
+@@ -95,6 +97,7 @@ pub struct Settings {
+     pub pitch: f32,
+     pub roll: f32,
+     pub recenter: String,
++    pub dump: String,
+     pub srgb: bool,
+     pub colour: bool,
+     pub brightness: f32,
+@@ -125,6 +128,7 @@ impl Default for Settings {
+             pitch: 1.0,
+             roll: 0.0,
+             recenter: String::new(),
++            dump: String::new(),
+             srgb: true,
+             colour: true,
+             brightness: 0.0,
+@@ -199,6 +203,7 @@ pub fn parse(text: &str) -> Settings {
+             "pitch" => s.pitch = number(v, -4.0, 4.0).unwrap_or(s.pitch),
+             "roll" => s.roll = number(v, -4.0, 4.0).unwrap_or(s.roll),
+             "recenter" | "recentre" => s.recenter = value.clone(),
++            "dump" => s.dump = value.clone(),
+             "srgb" => s.srgb = switch(v).unwrap_or(s.srgb),
+             "colour" | "color" => s.colour = switch(v).unwrap_or(s.colour),
+             "brightness" => s.brightness = number(v, -0.5, 0.5).unwrap_or(s.brightness),
+@@ -554,13 +559,7 @@ pub(crate) fn dispatched(list: &crate::host::HostList, title_list: crate::object
+     let key = (desc.Width, desc.Height, desc.Format.0);
+     let mut ring = DEPTH_RING.lock().unwrap_or_else(|e| e.into_inner());
+     if ring.as_ref().is_none_or(|r| r.0.made_for != key) {
+-        // A plain texture of the depth's typeless family, which shaders
+-        // can read whatever the title's format.
+-        let mut like = desc;
+-        like.Alignment = 0;
+-        like.Flags = D3D12_RESOURCE_FLAG_NONE;
+-        like.MipLevels = 1;
+-        like.Format = depth_typeless(desc.Format);
++        let like = depth_copy_desc(desc);
+         let mut textures = Vec::new();
+         for _ in 0..4 {
+             let Some(host) = crate::host::host() else { return };
+@@ -1188,6 +1187,18 @@ pub fn eye_shift(eye: f32, distance: f32, width: f32) -> [f32; 2] {
+     [eye / w, eye * distance / w]
+ }
+ 
++/// Our copy of a title depth texture described by `desc`: a plain texture
++/// of the depth's typeless family, which shaders can read whatever the
++/// title's format.
++fn depth_copy_desc(desc: D3D12_RESOURCE_DESC) -> D3D12_RESOURCE_DESC {
++    let mut like = desc;
++    like.Alignment = 0;
++    like.Flags = D3D12_RESOURCE_FLAG_NONE;
++    like.MipLevels = 1;
++    like.Format = depth_typeless(desc.Format);
++    like
++}
++
+ /// The typeless family of a depth format, for a copy shaders can read.
+ fn depth_typeless(format: DXGI_FORMAT) -> DXGI_FORMAT {
+     match format {
+@@ -1229,6 +1240,8 @@ struct Session {
+     running: bool,
+     centre: Option<(f32, [f32; 3])>,
+     recenter: String,
++    dump: String,
++    dumps: u32,
+     shown: u64,
+     skipped: u64,
+     last_report: Instant,
+@@ -1390,6 +1403,8 @@ fn open(settings: &Settings) -> Result<Session, String> {
+         running: false,
+         centre: None,
+         recenter: settings.recenter.clone(),
++        dump: settings.dump.clone(),
++        dumps: 0,
+         shown: 0,
+         skipped: 0,
+         last_report: Instant::now(),
+@@ -1512,6 +1527,167 @@ fn ensure_chain(s: &mut Session, latest: &Latest, settings: &Settings) -> Result
+     Ok(())
+ }
+ 
++/// Reads subresource `sub` of `texture` (in `state`) back: its bytes, row
++/// pitch, width, height and the footprint's format.
++fn read_back(
++    device: &ID3D12Device,
++    queue: &ID3D12CommandQueue,
++    texture: &ID3D12Resource,
++    sub: u32,
++    state: D3D12_RESOURCE_STATES,
++) -> Result<(Vec<u8>, usize, u32, u32, DXGI_FORMAT), String> {
++    let e = |w: &'static str| move |x: windows::core::Error| format!("{w}: {x}");
++    // SAFETY: plain creation, recording and a mapped read after the fence.
++    unsafe {
++        let desc = texture.GetDesc();
++        let mut layout = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
++        let mut rows = 0u32;
++        let mut row_size = 0u64;
++        let mut total = 0u64;
++        device.GetCopyableFootprints(&desc, sub, 1, 0, Some(&mut layout), Some(&mut rows), Some(&mut row_size), Some(&mut total));
++        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
++        let bdesc = D3D12_RESOURCE_DESC {
++            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
++            Width: total,
++            Height: 1,
++            DepthOrArraySize: 1,
++            MipLevels: 1,
++            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
++            ..Default::default()
++        };
++        let mut buffer: Option<ID3D12Resource> = None;
++        device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bdesc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer).map_err(e("buffer"))?;
++        let buffer = buffer.ok_or("no buffer")?;
++        let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).map_err(e("allocator"))?;
++        let list: ID3D12GraphicsCommandList =
++            device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).map_err(e("list"))?;
++        let copy_source = D3D12_RESOURCE_STATE_COPY_SOURCE;
++        if state != copy_source {
++            list.ResourceBarrier(&[crate::host::transition(texture, state, copy_source)]);
++        }
++        let to = D3D12_TEXTURE_COPY_LOCATION {
++            pResource: std::mem::transmute_copy(&buffer),
++            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: layout },
++        };
++        let from = D3D12_TEXTURE_COPY_LOCATION {
++            pResource: std::mem::transmute_copy(texture),
++            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: sub },
++        };
++        list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
++        if state != copy_source {
++            list.ResourceBarrier(&[crate::host::transition(texture, copy_source, state)]);
++        }
++        list.Close().map_err(e("close"))?;
++        queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>().map_err(e("cast"))?)]);
++        let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(e("fence"))?;
++        queue.Signal(&fence, 1).map_err(e("signal"))?;
++        wait_fence(&fence, 1);
++        let mut data = std::ptr::null_mut();
++        buffer.Map(0, None, Some(&mut data)).map_err(e("map"))?;
++        let bytes = std::slice::from_raw_parts(data.cast::<u8>(), total as usize).to_vec();
++        buffer.Unmap(0, None);
++        Ok((bytes, layout.Footprint.RowPitch as usize, layout.Footprint.Width, rows, layout.Footprint.Format))
++    }
++}
++
++/// Saves the headset picture (`stereo-dump-N.ppm`) and the frame's depth
++/// as distance (`depth-dump-N.pgm`: white near, black far, 1 m and nearer
++/// white) into `dir`; says the depth's spread.
++fn dump_pictures(
++    device: &ID3D12Device,
++    queue: &ID3D12CommandQueue,
++    picture: Option<&ID3D12Resource>,
++    depth: Option<&DepthFrame>,
++    dir: &std::path::Path,
++    n: u32,
++) -> Result<String, String> {
++    let mut said = Vec::new();
++    if let Some(picture) = picture {
++        let (bytes, pitch, w, h, format) = read_back(device, queue, picture, 0, D3D12_RESOURCE_STATE_COPY_SOURCE)?;
++        let bgr = matches!(format, DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
++        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
++        for y in 0..h as usize {
++            for x in 0..w as usize {
++                let p = &bytes[y * pitch + x * 4..y * pitch + x * 4 + 3];
++                if bgr {
++                    out.extend_from_slice(&[p[2], p[1], p[0]]);
++                } else {
++                    out.extend_from_slice(p);
++                }
++            }
++        }
++        let path = dir.join(format!("stereo-dump-{n}.ppm"));
++        std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
++        said.push(format!("picture {w}x{h} to {}", path.display()));
++    } else {
++        said.push("no picture (the pass is not drawing)".into());
++    }
++    let Some(d) = depth else {
++        said.push("no depth with this frame".into());
++        return Ok(said.join("; "));
++    };
++    let (bytes, pitch, w, h, format) = read_back(device, queue, &d.texture, 0, D3D12_RESOURCE_STATE_COMMON)?;
++    let (rw, rh) = (d.render[0].min(w) as usize, d.render[1].min(h) as usize);
++    let texel = |x: usize, y: usize| -> f32 {
++        let at = y * pitch;
++        match format {
++            DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_R16_UNORM | DXGI_FORMAT_D16_UNORM => {
++                f32::from(u16::from_le_bytes([bytes[at + x * 2], bytes[at + x * 2 + 1]])) / 65535.0
++            }
++            DXGI_FORMAT_R24G8_TYPELESS | DXGI_FORMAT_D24_UNORM_S8_UINT => {
++                let v = u32::from_le_bytes([bytes[at + x * 4], bytes[at + x * 4 + 1], bytes[at + x * 4 + 2], bytes[at + x * 4 + 3]]);
++                (v & 0xFF_FFFF) as f32 / 16_777_215.0
++            }
++            _ => f32::from_le_bytes([bytes[at + x * 4], bytes[at + x * 4 + 1], bytes[at + x * 4 + 2], bytes[at + x * 4 + 3]]),
++        }
++    };
++    let (n_, f_) = (d.near, if d.far.is_finite() { d.far } else { 1e30 });
++    let to_z = |v: f32| -> f32 {
++        if d.inverted {
++            if f_ > 1e6 { n_ / v.max(1e-9) } else { n_ * f_ / (v * (f_ - n_) + n_).max(1e-9) }
++        } else {
++            n_ * f_ / (f_ - v * (f_ - n_)).max(1e-9)
++        }
++    };
++    let mut zs = Vec::with_capacity(rw * rh);
++    let mut out = format!("P5\n{rw} {rh}\n255\n").into_bytes();
++    let mut raw_min = f32::MAX;
++    let mut raw_max = f32::MIN;
++    for y in 0..rh {
++        for x in 0..rw {
++            let v = texel(x, y);
++            raw_min = raw_min.min(v);
++            raw_max = raw_max.max(v);
++            let z = to_z(v);
++            zs.push(z);
++            out.push((255.0 / z.max(1.0)).clamp(0.0, 255.0) as u8);
++        }
++    }
++    let path = dir.join(format!("depth-dump-{n}.pgm"));
++    std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
++    zs.sort_by(f32::total_cmp);
++    let q = |f: f32| zs.get(((zs.len() as f32 - 1.0) * f) as usize).copied().unwrap_or(0.0);
++    said.push(format!(
++        "depth {rw}x{rh} of {w}x{h} format {} (copy of {}), raw {raw_min:.6}..{raw_max:.6}, distance m: 5% {:.2}, 25% {:.2}, median {:.2}, 75% {:.2}, 95% {:.2}; near {} far {} inverted {}; to {}",
++        format.0,
++        // SAFETY: a live resource.
++        unsafe { d.texture.GetDesc() }.Format.0,
++        q(0.05),
++        q(0.25),
++        q(0.5),
++        q(0.75),
++        q(0.95),
++        d.near,
++        d.far,
++        d.inverted,
++        path.display()
++    ));
++    Ok(said.join("; "))
++}
++
+ fn wait_fence(fence: &ID3D12Fence, value: u64) {
+     // SAFETY: a live fence; a null event makes the call wait.
+     unsafe {
+@@ -1595,6 +1771,17 @@ fn frame(s: &mut Session, settings: &Settings) -> Result<(), String> {
+             },
+         };
+         show = copy_to_chain(s, latest, settings, size[0])?;
++        if settings.dump != s.dump {
++            s.dump = settings.dump.clone();
++            s.dumps += 1;
++            let dir = settings_file().and_then(|f| f.parent()).map(|d| d.to_path_buf()).unwrap_or_default();
++            wait_fence(&s.fence, s.fenced);
++            let cache = s.chain.as_ref().and_then(|c| c.cache.clone());
++            match dump_pictures(&s.device, &s.queue, cache.as_ref(), latest.depth.as_ref(), &dir, s.dumps) {
++                Ok(said) => tracing::warn!("VR EXPERIMENT: dump {}: {said}", s.dumps),
++                Err(e) => tracing::warn!("VR EXPERIMENT: dump {} failed: {e}", s.dumps),
++            }
++        }
+         if latest.frame == s.last_frame {
+             s.repeats += 1;
+         }
+@@ -2168,6 +2355,19 @@ mod tests {
+     /// infinite far, near 0.05) and shift `shift`; the red of each output
+     /// column. `None` without a D3D12 device.
+     fn stereo_on_the_card(z: &dyn Fn(usize) -> f32, shift: [f32; 2], search: bool) -> Option<Vec<u8>> {
++        stereo_on_the_card_with(z, shift, search, None)
++    }
++
++    /// As [`stereo_on_the_card`]; with `title` (a depth format and a
++    /// depth-stencil view format), the depth is instead a texture of that
++    /// format cleared to the depth of `z(0)` everywhere and copied as the
++    /// game's is ([`depth_copy_desc`]).
++    fn stereo_on_the_card_with(
++        z: &dyn Fn(usize) -> f32,
++        shift: [f32; 2],
++        search: bool,
++        title: Option<(DXGI_FORMAT, DXGI_FORMAT)>,
++    ) -> Option<Vec<u8>> {
+         const W: usize = 64;
+         // SAFETY: plain creation and recording on our own objects; buffers
+         // mapped while no work uses them.
+@@ -2218,7 +2418,34 @@ mod tests {
+                 b
+             };
+             let picture = texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST)?;
+-            let depth = texture(DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST)?;
++            let mut _title_depth = None;
++            let depth = match title {
++                None => texture(DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST)?,
++                Some((format, view)) => {
++                    let t = texture(format, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE)?;
++                    let dsvs: ID3D12DescriptorHeap = device
++                        .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV, NumDescriptors: 1, ..Default::default() })
++                        .ok()?;
++                    let dsv = dsvs.GetCPUDescriptorHandleForHeapStart();
++                    let desc = D3D12_DEPTH_STENCIL_VIEW_DESC {
++                        Format: view,
++                        ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
++                        ..Default::default()
++                    };
++                    device.CreateDepthStencilView(&t, Some(&desc), dsv);
++                    list.ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.05 / z(0), 0, None);
++                    list.ResourceBarrier(&[crate::host::transition(&t, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
++                    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
++                    let mut ours: Option<ID3D12Resource> = None;
++                    device
++                        .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &depth_copy_desc(t.GetDesc()), D3D12_RESOURCE_STATE_COPY_DEST, None, &mut ours)
++                        .ok()?;
++                    let ours = ours?;
++                    list.CopyResource(&ours, &t);
++                    _title_depth = Some((t, dsvs));
++                    ours
++                }
++            };
+             let target = texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET)?;
+             let upload = buffer(D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ)?;
+             let readback = buffer(D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)?;
+@@ -2246,7 +2473,9 @@ mod tests {
+                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+             };
+             list.CopyTextureRegion(&whole(&picture), 0, 0, 0, &placed(&upload, 0, DXGI_FORMAT_R8G8B8A8_UNORM), None);
+-            list.CopyTextureRegion(&whole(&depth), 0, 0, 0, &placed(&upload, 512, DXGI_FORMAT_R32_FLOAT), None);
++            if title.is_none() {
++                list.CopyTextureRegion(&whole(&depth), 0, 0, 0, &placed(&upload, 512, DXGI_FORMAT_R32_FLOAT), None);
++            }
+             list.ResourceBarrier(&[
+                 crate::host::transition(&picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON),
+                 crate::host::transition(&depth, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON),
+@@ -2356,6 +2585,103 @@ steps = 48
+         assert_eq!((m.search, m.closest), (true, 1.5));
+     }
+ 
++    #[test]
++    fn the_stereo_pass_reads_the_game_s_depth_formats() {
++        // The game's depth is R32G8X24 (typeless, depth and stencil): cleared
++        // to 1 m everywhere, everything moves 4 left (a 4, b 8); read as
++        // nothing (far), it would move 4 right.
++        let z = |_: usize| 1.0;
++        for (format, view) in [
++            (DXGI_FORMAT_R32G8X24_TYPELESS, DXGI_FORMAT_D32_FLOAT_S8X24_UINT),
++            (DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT),
++            (DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_D32_FLOAT),
++            (DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT),
++            (DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_D24_UNORM_S8_UINT),
++        ] {
++            for search in [false, true] {
++                let Some(reds) = stereo_on_the_card_with(&z, [4.0 / 64.0, 8.0 / 64.0], search, Some((format, view))) else { return };
++                eprintln!("format {} search {search}: {reds:?}", format.0);
++                assert_eq!(i32::from(reds[20]) / 4, 24, "format {}: {reds:?}", format.0);
++            }
++        }
++    }
++
++    #[test]
++    fn dumps_the_picture_and_a_game_style_depth() {
++        // SAFETY: plain creation and recording on our own objects.
++        unsafe {
++            let mut device: Option<ID3D12Device> = None;
++            if windows::Win32::Graphics::Direct3D12::D3D12CreateDevice(
++                None,
++                windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0,
++                &mut device,
++            )
++            .is_err()
++            {
++                return;
++            }
++            let device = device.unwrap();
++            let queue: ID3D12CommandQueue =
++                device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).unwrap();
++            let make = |format: DXGI_FORMAT, flags: D3D12_RESOURCE_FLAGS, state: D3D12_RESOURCE_STATES, w: u64, h: u32| {
++                let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
++                let desc = D3D12_RESOURCE_DESC {
++                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
++                    Width: w,
++                    Height: h,
++                    DepthOrArraySize: 1,
++                    MipLevels: 1,
++                    Format: format,
++                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                    Flags: flags,
++                    ..Default::default()
++                };
++                let mut t: Option<ID3D12Resource> = None;
++                device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut t).unwrap();
++                t.unwrap()
++            };
++            let picture = make(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_SOURCE, 40, 10);
++            let title = make(DXGI_FORMAT_R32G8X24_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE, 40, 12);
++            let ours = make(DXGI_FORMAT_R32G8X24_TYPELESS, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, 40, 12);
++            assert_eq!(depth_copy_desc(title.GetDesc()).Format, ours.GetDesc().Format);
++            let dsvs: ID3D12DescriptorHeap = device
++                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV, NumDescriptors: 1, ..Default::default() })
++                .unwrap();
++            let dsv = dsvs.GetCPUDescriptorHandleForHeapStart();
++            let view = D3D12_DEPTH_STENCIL_VIEW_DESC { Format: DXGI_FORMAT_D32_FLOAT_S8X24_UINT, ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D, ..Default::default() };
++            device.CreateDepthStencilView(&title, Some(&view), dsv);
++            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
++            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
++            // 2 m, reversed infinite depth, near 0.05.
++            list.ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.025, 0, None);
++            list.ResourceBarrier(&[crate::host::transition(&title, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
++            list.CopyResource(&ours, &title);
++            list.ResourceBarrier(&[crate::host::transition(&ours, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]);
++            list.Close().unwrap();
++            queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>().unwrap())]);
++            let frame = DepthFrame { texture: ours, render: [32, 8], near: 0.05, far: f32::INFINITY, inverted: true };
++            let dir = std::env::temp_dir().join("larp-vr-dump-test");
++            std::fs::create_dir_all(&dir).unwrap();
++            let said = dump_pictures(&device, &queue, Some(&picture), Some(&frame), &dir, 1).expect("dumped");
++            eprintln!("{said}");
++            assert!(said.contains("median 2.00"), "{said}");
++            let pgm = std::fs::read(dir.join("depth-dump-1.pgm")).unwrap();
++            assert!(pgm.starts_with(b"P5
++32 8
++255
++"));
++            assert_eq!(pgm.len(), 12 + 32 * 8);
++            // 1 / 2 m of white.
++            assert_eq!(*pgm.last().unwrap(), 127);
++            let ppm = std::fs::read(dir.join("stereo-dump-1.ppm")).unwrap();
++            assert!(ppm.starts_with(b"P6
++40 10
++255
++"));
++            assert_eq!(ppm.len(), 13 + 40 * 10 * 3);
++        }
++    }
++
+     #[test]
+     fn eye_shift_is_zero_at_the_screen() {
+         let [a, b] = eye_shift(0.032, 2.5, 3.8);
+-- 
+2.56.0.windows.1
+

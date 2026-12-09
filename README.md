@@ -16,17 +16,17 @@
 
 ## Current status
 
-Play offline free roam on a floating 2D screen inside the Rift S. Turn your head to look around using the game's camera.
+Play offline free roam on a floating screen inside the Rift S, with depth: each eye gets its own picture. Turn your head to look around using the game's camera.
 
 | Feature | What to expect |
 | --- | --- |
-| Game view | A flat screen inside the Rift S. Both eyes see the same game image. |
+| Game view | A floating screen inside the Rift S. Each eye gets its own picture, made from the game's depth, so near things stand out from far ones. Very close things (the car's dashboard, a gun when aiming) smear a little at their edges. |
 | Head tracking | Look left, right, up or down to turn the game camera. In third person it still orbits your character. |
 | Controls | Use the keyboard and mouse for gameplay. Rift S Touch controllers are unsupported. |
-| Depth and leaning | Stereoscopic 3D and leaning around the cockpit are still in development. |
+| Depth and leaning | Stereo depth works like a 3D film on a big screen. Leaning around the cockpit and a full field of view are still in development. |
 | Hardware tested | Oculus Rift S, Windows and an NVIDIA GPU, using the LarpCity v1.2.4 runner. |
 
-The next milestone is a stereo view from the driver's seat, with the dashboard shifting against the street outside as you lean. [See the roadmap](docs/ROADMAP.md).
+The next milestone is the game drawing a real view for each eye at the headset's full field of view, so it stops feeling like a screen. [See the roadmap](docs/ROADMAP.md).
 
 ## Install and run
 

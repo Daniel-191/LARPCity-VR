@@ -1,0 +1,241 @@
+From 24c8dce29bb8237499bcdbd04b62acadf4e7d91b Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 22:08:23 +0000
+Subject: [PATCH 15/16] VR experiment: show the distance the stereo pass reads;
+ log its inputs
+
+view = depth draws, in each eye, the distance the stereo pass reads (1/z,
+white 1 m and nearer); a dump also logs the pass's numbers for each eye.
+The first dump from the game showed the two eyes about 50 px apart almost
+everywhere, the right eye's picture left of the left's, while the same
+numbers on the card shift a far wall the right way.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/larp-gpu/src/vr.rs | 77 ++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 71 insertions(+), 6 deletions(-)
+
+diff --git a/crates/larp-gpu/src/vr.rs b/crates/larp-gpu/src/vr.rs
+index dc58409..7e9ad72 100644
+--- a/crates/larp-gpu/src/vr.rs
++++ b/crates/larp-gpu/src/vr.rs
+@@ -19,6 +19,7 @@
+ //! pitch = 1
+ //! roll = 0               # block look only
+ //! recenter = 0           # change the value to recentre
++//! view = picture         # depth: show the distance the pass reads (checking)
+ //! dump = 0               # change the value to save the headset picture and
+ //!                        # the depth beside this file (to check stereo)
+ //! srgb = on              # the headset image's format (off: linear)
+@@ -98,6 +99,7 @@ pub struct Settings {
+     pub roll: f32,
+     pub recenter: String,
+     pub dump: String,
++    pub view_depth: bool,
+     pub srgb: bool,
+     pub colour: bool,
+     pub brightness: f32,
+@@ -129,6 +131,7 @@ impl Default for Settings {
+             roll: 0.0,
+             recenter: String::new(),
+             dump: String::new(),
++            view_depth: false,
+             srgb: true,
+             colour: true,
+             brightness: 0.0,
+@@ -204,6 +207,7 @@ pub fn parse(text: &str) -> Settings {
+             "roll" => s.roll = number(v, -4.0, 4.0).unwrap_or(s.roll),
+             "recenter" | "recentre" => s.recenter = value.clone(),
+             "dump" => s.dump = value.clone(),
++            "view" => s.view_depth = v == "depth",
+             "srgb" => s.srgb = switch(v).unwrap_or(s.srgb),
+             "colour" | "color" => s.colour = switch(v).unwrap_or(s.colour),
+             "brightness" => s.brightness = number(v, -0.5, 0.5).unwrap_or(s.brightness),
+@@ -537,6 +541,32 @@ static DEPTH_PENDING: Mutex<Vec<(usize, Com<DepthFrame>)>> = Mutex::new(Vec::new
+ static DEPTH_SUBMITTED: Mutex<Option<Com<DepthFrame>>> = Mutex::new(None);
+ static BARE_AT_PRESENT: Mutex<Option<Com<ID3D12Resource>>> = Mutex::new(None);
+ static DEPTH_COPIED: AtomicU64 = AtomicU64::new(0);
++/// The pass's constants for each eye (its first column), last drawn.
++static LAST_CONSTANTS: Mutex<Vec<(u32, [u32; 16])>> = Mutex::new(Vec::new());
++
++/// The pass's last constants, readable.
++fn said_constants() -> String {
++    let all = LAST_CONSTANTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
++    all.iter()
++        .map(|(x, c)| {
++            let f = |i: usize| f32::from_bits(c[i]);
++            format!(
++                "eye at x {x}: shift a {:.5} b {:.5}, near {} far {}, inverted {}, flags {}, closest {}, depth uv {:.3}x{:.3}, steps {}",
++                f(5),
++                f(6),
++                f(7),
++                f(8),
++                c[9],
++                c[10],
++                f(11),
++                f(12),
++                f(13),
++                c[14]
++            )
++        })
++        .collect::<Vec<_>>()
++        .join(" | ")
++}
+ 
+ /// The projection x scale for a vertical field of view (radians) and an
+ /// aspect ratio (width over height).
+@@ -862,7 +892,7 @@ cbuffer Params : register(b0) {
+     float near_z;
+     float far_z;
+     uint inverted;
+-    uint flags;         // 1: depth, 2: the colour without the interface, 4: flat interface, 8: search
++    uint flags;         // 1: depth, 2: the colour without the interface, 4: flat interface, 8: search, 16: show the depth read
+     float zmin;
+     float2 depth_uv;    // picture uv to depth uv
+     uint steps;
+@@ -922,6 +952,15 @@ float inv_z_smooth(float2 uv) {
+ float4 texel(Corner c) : SV_Target {
+     float2 u = c.uv;
+     float3 shown = picture.SampleLevel(smooth, u, 0).rgb;
++    if ((flags & 16) != 0) {
++        // What the pass reads as distance: white 1 m and nearer, 1/z.
++        float g = (flags & 1) != 0 ? saturate(inv_z_smooth(u)) : 0.0;
++        float3 grey = float3(g, g, g);
++        if (linear_out != 0) {
++            grey = grey <= 0.04045 ? grey / 12.92 : pow((grey + 0.055) / 1.055, 2.4);
++        }
++        return float4(grey, 1.0);
++    }
+     if ((flags & 1) == 0) {
+         return float4(tone(shown), 1.0);
+     }
+@@ -1778,7 +1817,7 @@ fn frame(s: &mut Session, settings: &Settings) -> Result<(), String> {
+             wait_fence(&s.fence, s.fenced);
+             let cache = s.chain.as_ref().and_then(|c| c.cache.clone());
+             match dump_pictures(&s.device, &s.queue, cache.as_ref(), latest.depth.as_ref(), &dir, s.dumps) {
+-                Ok(said) => tracing::warn!("VR EXPERIMENT: dump {}: {said}", s.dumps),
++                Ok(said) => tracing::warn!("VR EXPERIMENT: dump {}: {said}; pass: {}", s.dumps, said_constants()),
+                 Err(e) => tracing::warn!("VR EXPERIMENT: dump {} failed: {e}", s.dumps),
+             }
+         }
+@@ -1857,6 +1896,7 @@ struct PassLook {
+     steps: u32,
+     search: bool,
+     closest: f32,
++    view_depth: bool,
+ }
+ 
+ /// Records the colour pass into `target` (`height` rows), once per eye,
+@@ -1916,6 +1956,9 @@ unsafe fn record_colour(
+     if look.search {
+         flags |= 8;
+     }
++    if look.view_depth {
++        flags |= 16;
++    }
+     // SAFETY: the caller's promise.
+     unsafe {
+         let base = 3 * slot;
+@@ -1944,6 +1987,7 @@ unsafe fn record_colour(
+         list.SetGraphicsRootDescriptorTable(0, gpu);
+         list.OMSetRenderTargets(1, Some(&target), false, None);
+         list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++        LAST_CONSTANTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+         for eye in eyes {
+             let eye_flags = if eye.shift == [0.0, 0.0] { flags & !1 } else { flags };
+             let constants = [
+@@ -1965,6 +2009,7 @@ unsafe fn record_colour(
+                 0.02f32.to_bits(),
+             ];
+             list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
++            LAST_CONSTANTS.lock().unwrap_or_else(|e| e.into_inner()).push((eye.x, constants));
+             list.RSSetViewports(&[D3D12_VIEWPORT {
+                 TopLeftX: eye.x as f32,
+                 TopLeftY: 0.0,
+@@ -2024,6 +2069,7 @@ fn copy_to_chain(s: &mut Session, latest: &Latest, settings: &Settings, quad_wid
+             settings.steps as f32,
+             f32::from(u8::from(settings.hud_flat)),
+             f32::from(u8::from(settings.search)),
++            f32::from(u8::from(settings.view_depth)),
+         ]
+         .iter()
+         .map(|v| v.to_bits())
+@@ -2063,6 +2109,7 @@ fn copy_to_chain(s: &mut Session, latest: &Latest, settings: &Settings, quad_wid
+                     steps: settings.steps,
+                     search: settings.search,
+                     closest: settings.closest,
++                    view_depth: settings.view_depth,
+                 };
+                 let inputs = PassInputs {
+                     picture: &latest.texture,
+@@ -2301,7 +2348,7 @@ mod tests {
+             let pipeline = colour.pipeline(&device, target_format).expect("the colour pipeline");
+             let srgb = target_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+             let inputs = PassInputs { picture: &source, picture_format: DXGI_FORMAT_R8G8B8A8_UNORM, bare: None, depth: None };
+-            let look = PassLook { tone, srgb_target: srgb, hud_flat: true, steps: 32, search: false, closest: 0.2 };
++            let look = PassLook { tone, srgb_target: srgb, hud_flat: true, steps: 32, search: false, closest: 0.2, view_depth: false };
+             record_colour(&device, &list, &colour, &pipeline, 0, &inputs, rtv1, 2, &[Eye { x: 0, width: 2, shift: [0.0, 0.0] }], look);
+             // Read the target back (rows 256 bytes apart).
+             let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+@@ -2355,7 +2402,7 @@ mod tests {
+     /// infinite far, near 0.05) and shift `shift`; the red of each output
+     /// column. `None` without a D3D12 device.
+     fn stereo_on_the_card(z: &dyn Fn(usize) -> f32, shift: [f32; 2], search: bool) -> Option<Vec<u8>> {
+-        stereo_on_the_card_with(z, shift, search, None)
++        stereo_on_the_card_with(z, shift, search, None, 0.2, 32)
+     }
+ 
+     /// As [`stereo_on_the_card`]; with `title` (a depth format and a
+@@ -2367,6 +2414,8 @@ mod tests {
+         shift: [f32; 2],
+         search: bool,
+         title: Option<(DXGI_FORMAT, DXGI_FORMAT)>,
++        closest: f32,
++        steps: u32,
+     ) -> Option<Vec<u8>> {
+         const W: usize = 64;
+         // SAFETY: plain creation and recording on our own objects; buffers
+@@ -2489,7 +2538,7 @@ mod tests {
+             let pipeline = colour.pipeline(&device, DXGI_FORMAT_R8G8B8A8_UNORM).expect("the colour pipeline");
+             let frame = DepthFrame { texture: depth.clone(), render: [W as u32, 1], near: 0.05, far: f32::INFINITY, inverted: true };
+             let inputs = PassInputs { picture: &picture, picture_format: DXGI_FORMAT_R8G8B8A8_UNORM, bare: None, depth: Some(&frame) };
+-            let look = PassLook { tone: [0.0, 1.0, 1.0, 1.0], srgb_target: false, hud_flat: true, steps: 32, search, closest: 0.2 };
++            let look = PassLook { tone: [0.0, 1.0, 1.0, 1.0], srgb_target: false, hud_flat: true, steps, search, closest, view_depth: false };
+             record_colour(&device, &list, &colour, &pipeline, 0, &inputs, rtv, 1, &[Eye { x: 0, width: W as u32, shift }], look);
+             list.ResourceBarrier(&[crate::host::transition(&target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+             list.CopyTextureRegion(&placed(&readback, 0, DXGI_FORMAT_R8G8B8A8_UNORM), 0, 0, 0, &whole(&target), None);
+@@ -2599,7 +2648,7 @@ steps = 48
+             (DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_D24_UNORM_S8_UINT),
+         ] {
+             for search in [false, true] {
+-                let Some(reds) = stereo_on_the_card_with(&z, [4.0 / 64.0, 8.0 / 64.0], search, Some((format, view))) else { return };
++                let Some(reds) = stereo_on_the_card_with(&z, [4.0 / 64.0, 8.0 / 64.0], search, Some((format, view)), 0.2, 32) else { return };
+                 eprintln!("format {} search {search}: {reds:?}", format.0);
+                 assert_eq!(i32::from(reds[20]) / 4, 24, "format {}: {reds:?}", format.0);
+             }
+@@ -2682,6 +2731,22 @@ steps = 48
+         }
+     }
+ 
++    #[test]
++    fn the_game_s_numbers_shift_a_far_wall_the_right_way() {
++        // The game's numbers ten times over (the strip is 64 wide): a far
++        // wall at 9 m, the right eye: shift a - b / 9 = +3.9 pixels.
++        let z = |_: usize| 9.0;
++        let (a, b) = (0.084, 0.21);
++        for search in [false, true] {
++            for title in [None, Some((DXGI_FORMAT_R32G8X24_TYPELESS, DXGI_FORMAT_D32_FLOAT_S8X24_UINT))] {
++                let Some(reds) = stereo_on_the_card_with(&z, [a, b], search, title, 0.5, 16) else { return };
++                eprintln!("search {search} title {}: {reds:?}", title.is_some());
++                let got = i32::from(reds[30]) / 4;
++                assert!((25..=27).contains(&got), "search {search}, title {}: column 30 shows {got}: {reds:?}", title.is_some());
++            }
++        }
++    }
++
+     #[test]
+     fn eye_shift_is_zero_at_the_screen() {
+         let [a, b] = eye_shift(0.032, 2.5, 3.8);
+-- 
+2.56.0.windows.1
+

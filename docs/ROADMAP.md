@@ -12,12 +12,12 @@ Phase 1  Prove the headset works     ██████████  done: track
 Phase 2  Read the game camera        ██████████  done: position, rotation and FOV sampled
 Phase 3  Find the real scene camera  ██████████  done: eye shift moves the picture with real parallax
 Phase 4  Game picture in the headset ██████████  done: floating screen, head look turns the game camera
-Phase 5  Real stereo (two eyes)      ░░░░░░░░░░  ◀ NEXT
+Phase 5  Real stereo (two eyes)      ██████░░░░  route A works with limits; route C ◀ NEXT
 Phase 6  Comfort and controls        ░░░░░░░░░░
 Phase 7  Easy install and release    ░░░░░░░░░░
 ```
 
-**The short version:** the VR side (OpenXR, Rift S, stereo camera maths) is built and tested in simulation. The hard part is the game side. LarpCity has no VR support, so we have to patch its runner (`larp.exe`) to (a) move the game camera per eye and (b) send the image to the headset. Phase 3 found the camera the scene is really drawn with (a per-view constant block on the GPU side) and shifting it gives true parallax, and Phase 4 put the game picture into the Rift S with head look through the game's own camera, so the next job is real stereo.
+**The short version:** the VR side (OpenXR, Rift S, stereo camera maths) is built and tested in simulation. The hard part is the game side. LarpCity has no VR support, so we have to patch its runner (`larp.exe`) to (a) move the game camera per eye and (b) send the image to the headset. Phase 3 found the camera the scene is really drawn with (a per-view constant block on the GPU side) and shifting it gives true parallax, Phase 4 put the game picture into the Rift S with head look through the game's own camera, and Phase 5's first route gives each eye its own picture from the game's depth. It still feels like a 3D screen, so the next job is drawing a real view per eye.
 
 ---
 
@@ -88,7 +88,7 @@ What exists today:
 
 **Done when:** the game shows in the headset and head look turns the in-game view.
 
-## Phase 5 – Real stereo (two eyes) ⬜
+## Phase 5 – Real stereo (two eyes) 🟨 route A done, with limits
 
 **Why:** this is the actual VR. Three routes, cheapest first:
 
@@ -98,10 +98,12 @@ What exists today:
 | **B. Alternate-eye rendering** | Offset the camera left on even frames, right on odd | Easy, but each eye is a different moment; poor while driving |
 | **C. True dual render** | Record the scene pass twice per tick, one per eye | Only real stereo; needs deep knowledge of the game's renderer |
 
-- [ ] Prototype Route A in the fork.
+- [x] Prototype Route A in the fork. Patches `0012`–`0016`: the depth is copied at the game's upscaler dispatch; a pass draws a left and a right picture side by side, warped by depth, shown as one quad layer per eye. Live settings `stereo`, `ipd`, `depth`, `closest`, `method`, `hud`; `dump` saves both eyes and the depth for checking. **Passed on 9 Dec 2026** at true scale (`depth = 1`, `closest = 0.5`): the user sees depth; measured on a saved frame, the eyes differ by 31.8 − 78.5/z px against 32.3 − 80.6/z designed.
+- [x] Run the game at 1920×1080, not 4K: at 4K the game ran at about 30 fps and head look juddered.
+- [ ] Limits of route A, found in the headset: very close things (cockpit, a gun when aiming) smear at their edges, and capping near depth (`closest = 1.2`) makes them flat; some shimmer on thin edges (the depth is half the picture's resolution). It feels like a 3D film on a screen, not like being there.
 - [ ] Use per-eye FOV and eye positions from OpenXR (not a fixed 64 mm).
 - [ ] Use `g_frame_game_tick_count` to check both eyes come from the same tick.
-- [ ] Investigate Route C once A works.
+- [ ] Investigate Route C once A works. This is now the main next step: a real view per eye at the headset's field of view.
 
 **Done when:** the **parked-car test** passes: lean to the dashboard, depth against a distant landmark is correct, steering stays centred while you look around.
 
@@ -109,7 +111,7 @@ What exists today:
 
 - [ ] Frame pacing: the Rift S runs at 80 Hz, and the game currently presents about every 19.6 ms (~51 fps). Rely on Oculus ASW, or cap the game to 40 fps for 2:1 reprojection.
 - [ ] Turn off things that make VR sick: motion blur, camera shake, auto-centring in vehicles (`larp_hle::vehicle`).
-- [ ] Put the HUD on its own flat layer at a comfortable distance (HUD-less colour already exists in `hudless.rs`).
+- [ ] Put the HUD on its own flat layer at a comfortable distance (HUD-less colour already exists in `hudless.rs`). At 1920×1080 the HUD-less capture finds no copy, so the HUD is warped with the scene.
 - [ ] Recenter on a key / controller button; remember the seat position.
 - [ ] Map Touch controllers to gamepad input (optional; keyboard/pad is fine at first).
 - [ ] On-foot mode (snap turn, comfort vignette) after driving works.

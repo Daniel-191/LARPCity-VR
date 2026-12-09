@@ -1,0 +1,82 @@
+From 5d0972f52f358e4fcd007c20238639f38b179e8b Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 22:20:04 +0000
+Subject: [PATCH 16/16] VR experiment: the fast stereo method's march for the
+ left eye
+
+For the left eye (shift b < 0) the fast method's step function starts
+below zero at the near end; the march took the first step as the
+surface, shifting the whole left picture by much the same amount, so
+the eyes differed by a near-constant offset and the picture looked flat.
+The function is now signed per eye; tests cover the left eye too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/larp-gpu/src/vr.rs | 30 ++++++++++++++++++++++++++++--
+ 1 file changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/crates/larp-gpu/src/vr.rs b/crates/larp-gpu/src/vr.rs
+index 7e9ad72..bf3f329 100644
+--- a/crates/larp-gpu/src/vr.rs
++++ b/crates/larp-gpu/src/vr.rs
+@@ -975,6 +975,9 @@ float4 texel(Corner c) : SV_Target {
+         // Fast: over the smoothed depth (continuous, so a surface is always
+         // met), march from the nearest shift towards the farthest and stop
+         // at the first surface met, the nearest; then bisect.
++        // f is >= 0 at the near end for the right eye (b > 0) and <= 0 for
++        // the left (b < 0): g = f signed so that it starts >= 0.
++        float sg = shift_b >= 0.0 ? 1.0 : -1.0;
+         float ta = shift_a - shift_b / zmin;
+         float tb = shift_a;
+         uint m = max(steps, 2u);
+@@ -982,7 +985,7 @@ float4 texel(Corner c) : SV_Target {
+         bool hit = false;
+         for (uint k = 1; k <= m; k++) {
+             float t = lerp(shift_a - shift_b / zmin, shift_a, float(k) / float(m));
+-            float f = (shift_a - shift_b * inv_z_smooth(float2(u.x - t, u.y))) - t;
++            float f = sg * ((shift_a - shift_b * inv_z_smooth(float2(u.x - t, u.y))) - t);
+             if (!hit && f <= 0.0) {
+                 ta = prev;
+                 tb = t;
+@@ -992,7 +995,7 @@ float4 texel(Corner c) : SV_Target {
+         }
+         for (uint j = 0; j < 5; j++) {
+             float tm = 0.5 * (ta + tb);
+-            float fm = (shift_a - shift_b * inv_z_smooth(float2(u.x - tm, u.y))) - tm;
++            float fm = sg * ((shift_a - shift_b * inv_z_smooth(float2(u.x - tm, u.y))) - tm);
+             if (fm > 0.0) {
+                 ta = tm;
+             } else {
+@@ -2747,6 +2750,29 @@ steps = 48
+         }
+     }
+ 
++    #[test]
++    fn the_left_eye_moves_near_and_far_the_other_way() {
++        // The left eye: shift -(a - b / z). Far moves 4 left, a block at
++        // 1 m (columns 28..35) 4 right.
++        let z = |c: usize| if (28..36).contains(&c) { 1.0 } else { 1.0e6 };
++        for search in [false, true] {
++            let Some(reds) = stereo_on_the_card(&z, [-4.0 / 64.0, -8.0 / 64.0], search) else { return };
++            eprintln!("left eye (search {search}): {reds:?}");
++            let col = |out: usize| i32::from(reds[out]) / 4;
++            assert_eq!(col(10), 14, "search {search}: {reds:?}");
++            assert_eq!(col(50), 54, "search {search}: {reds:?}");
++            assert_eq!(col(36), 32, "search {search}: {reds:?}");
++        }
++        // The game's numbers ten times over, a wall at 9 m: -3.9 pixels.
++        let wall = |_: usize| 9.0;
++        for search in [false, true] {
++            let title = Some((DXGI_FORMAT_R32G8X24_TYPELESS, DXGI_FORMAT_D32_FLOAT_S8X24_UINT));
++            let Some(reds) = stereo_on_the_card_with(&wall, [-0.084, -0.21], search, title, 0.5, 16) else { return };
++            let got = i32::from(reds[30]) / 4;
++            assert!((33..=35).contains(&got), "search {search}: column 30 shows {got}: {reds:?}");
++        }
++    }
++
+     #[test]
+     fn eye_shift_is_zero_at_the_screen() {
+         let [a, b] = eye_shift(0.032, 2.5, 3.8);
+-- 
+2.56.0.windows.1
+

@@ -1,0 +1,475 @@
+From e9aa05324dd4b4fb14e71f9ee872086f3a78c858 Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 21:21:46 +0000
+Subject: [PATCH 13/16] VR experiment: cheaper, steadier stereo
+
+First headset test: stereo juddered and thin things (fences, trees)
+sparkled, with sky pulled into the gaps beside them. Now:
+
+- the pass draws once per game frame into a texture of ours, copied
+  into each headset image (headset frames between game frames only copy);
+- a fast method (the default): over depth filtered to a short ramp at
+  edges, march from the nearest shift and stop at the first surface,
+  then bisect; edges stretch instead of leaving gaps;
+- the search method fills a gap from beside the edge, not from the
+  farthest point of the row (the sky);
+- settings method fast/search and closest (metres); steps default 16;
+- the screen's fit width takes its x scale from the camera block only
+  (the upscaler dispatch's field of view differs and made it jump).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/larp-gpu/src/vr.rs | 240 +++++++++++++++++++++++++++++++++-----
+ 1 file changed, 213 insertions(+), 27 deletions(-)
+
+diff --git a/crates/larp-gpu/src/vr.rs b/crates/larp-gpu/src/vr.rs
+index 2297c93..71f999a 100644
+--- a/crates/larp-gpu/src/vr.rs
++++ b/crates/larp-gpu/src/vr.rs
+@@ -32,7 +32,10 @@
+ //! ipd = 0.064            # metres between the eyes
+ //! depth = 1              # stereo strength (1 = true scale)
+ //! hud = flat             # flat: the HUD stays on the screen plane; warp
+-//! steps = 32             # depth search steps per pixel
++//! method = fast          # fast: smoothed depth, a few taps (edges stretch);
++//!                        # search: exact edges, slower, can sparkle
++//! steps = 16             # depth search steps per pixel (search)
++//! closest = 0.5          # metres: nothing is taken as nearer than this
+ //! ```
+ //!
+ //! The picture is copied at each present into one of three textures of
+@@ -105,6 +108,8 @@ pub struct Settings {
+     pub depth: f32,
+     pub hud_flat: bool,
+     pub steps: u32,
++    pub search: bool,
++    pub closest: f32,
+ }
+ 
+ impl Default for Settings {
+@@ -131,7 +136,9 @@ impl Default for Settings {
+             ipd: 0.064,
+             depth: 1.0,
+             hud_flat: true,
+-            steps: 32,
++            steps: 16,
++            search: false,
++            closest: 0.5,
+         }
+     }
+ }
+@@ -209,6 +216,8 @@ pub fn parse(text: &str) -> Settings {
+             "depth" => s.depth = number(v, 0.0, 5.0).unwrap_or(s.depth),
+             "hud" => s.hud_flat = v != "warp",
+             "steps" => s.steps = number(v, 4.0, 128.0).map(|x| x as u32).unwrap_or(s.steps),
++            "method" => s.search = v == "search",
++            "closest" => s.closest = number(v, 0.05, 10.0).unwrap_or(s.closest),
+             _ => {}
+         }
+     }
+@@ -536,9 +545,6 @@ pub fn xscale_for(fov: f32, aspect: f32) -> Option<f32> {
+ /// depth is copied into a texture of ours on `list`, for the present that
+ /// follows `title_list`'s submission.
+ pub(crate) fn dispatched(list: &crate::host::HostList, title_list: crate::object::This, d: &crate::dlssfg::Dispatched) {
+-    if let Some(x) = xscale_for(d.fov, d.upscale[0] as f32 / d.upscale[1].max(1) as f32) {
+-        XSCALE.store(x.to_bits(), Ordering::Relaxed);
+-    }
+     if !stereo_wanted() {
+         return;
+     }
+@@ -830,8 +836,14 @@ struct Chain {
+     /// colour setting, and whether it is drawn into (then its size is the
+     /// picture's times `scale`).
+     made_for: ((u32, u32), DXGI_FORMAT, bool, bool, u32, bool),
+-    /// Render target views of the images, when drawn into.
++    /// Render target views of the images, when drawn into; the last view
++    /// is the cache's.
+     rtvs: Option<(ID3D12DescriptorHeap, usize, u32)>,
++    /// What the pass draws, once per game frame (rests as a copy source);
++    /// each headset frame copies it into its image.
++    cache: Option<ID3D12Resource>,
++    /// The game frame and settings the cache holds.
++    cached: Option<(u64, Vec<u32>)>,
+ }
+ 
+ const COLOUR_SOURCE: &str = r#"
+@@ -851,7 +863,7 @@ cbuffer Params : register(b0) {
+     float near_z;
+     float far_z;
+     uint inverted;
+-    uint flags;         // 1: depth, 2: the colour without the interface, 4: flat interface
++    uint flags;         // 1: depth, 2: the colour without the interface, 4: flat interface, 8: search
+     float zmin;
+     float2 depth_uv;    // picture uv to depth uv
+     uint steps;
+@@ -887,6 +899,27 @@ float view_z(float2 uv) {
+     }
+     return max(z, zmin);
+ }
++// 1/z from the depth, filtered and averaged over a depth pixel either
++// side: an eye's shift is linear in 1/z, so this blends the shift, and an
++// edge becomes a short ramp the picture stretches over.
++float inv_z_smooth(float2 uv) {
++    float dw, dh;
++    depth.GetDimensions(dw, dh);
++    float dx = 0.5 / max(dw * depth_uv.x, 1.0);
++    float sum = 0.0;
++    for (int k = -1; k <= 1; k += 2) {
++        float2 at = saturate(float2(uv.x + float(k) * dx, uv.y)) * depth_uv;
++        float d = depth.SampleLevel(smooth, at, 0);
++        float z;
++        if (inverted != 0) {
++            z = far_z > 1e6 ? near_z / max(d, 1e-9) : near_z * far_z / max(d * (far_z - near_z) + near_z, 1e-9);
++        } else {
++            z = near_z * far_z / max(far_z - d * (far_z - near_z), 1e-9);
++        }
++        sum += 1.0 / max(z, zmin);
++    }
++    return sum * 0.5;
++}
+ float4 texel(Corner c) : SV_Target {
+     float2 u = c.uv;
+     float3 shown = picture.SampleLevel(smooth, u, 0).rgb;
+@@ -900,6 +933,38 @@ float4 texel(Corner c) : SV_Target {
+             return float4(tone(shown), 1.0);
+         }
+     }
++    if ((flags & 8) == 0) {
++        // Fast: over the smoothed depth (continuous, so a surface is always
++        // met), march from the nearest shift towards the farthest and stop
++        // at the first surface met, the nearest; then bisect.
++        float ta = shift_a - shift_b / zmin;
++        float tb = shift_a;
++        uint m = max(steps, 2u);
++        float prev = ta;
++        bool hit = false;
++        for (uint k = 1; k <= m; k++) {
++            float t = lerp(shift_a - shift_b / zmin, shift_a, float(k) / float(m));
++            float f = (shift_a - shift_b * inv_z_smooth(float2(u.x - t, u.y))) - t;
++            if (!hit && f <= 0.0) {
++                ta = prev;
++                tb = t;
++                hit = true;
++            }
++            prev = t;
++        }
++        for (uint j = 0; j < 5; j++) {
++            float tm = 0.5 * (ta + tb);
++            float fm = (shift_a - shift_b * inv_z_smooth(float2(u.x - tm, u.y))) - tm;
++            if (fm > 0.0) {
++                ta = tm;
++            } else {
++                tb = tm;
++            }
++        }
++        float2 fu = float2(u.x - 0.5 * (ta + tb), u.y);
++        float3 fc = has_bare ? bare.SampleLevel(smooth, fu, 0).rgb : picture.SampleLevel(smooth, fu, 0).rgb;
++        return float4(tone(fc), 1.0);
++    }
+     // The picture's point s that lands on u: s + shift(z(s)) = u. Steps go
+     // from the shift of the farthest depth to that of the nearest, each
+     // assuming a shift t and looking at s = u - t; a sign change of
+@@ -920,6 +985,10 @@ float4 texel(Corner c) : SV_Target {
+     bool found = false;
+     float far_z_seen = -1.0;
+     float far_s = u.x - shift_a;
++    // The far side of the last edge passed: a gap is filled from beside
++    // it, not from the farthest thing in the row (the sky).
++    bool edge_seen = false;
++    float edge_s = 0.0;
+     float prev_f = 0.0;
+     float prev_t = 0.0;
+     for (uint i = 0; i <= n; i++) {
+@@ -953,10 +1022,15 @@ float4 texel(Corner c) : SV_Target {
+             float za = view_z(float2(u.x - ta, u.y));
+             float zb = view_z(float2(u.x - tb, u.y));
+             bool smooth_step = max(za, zb) < 1.25 * min(za, zb);
+-            if ((abs((shift_a - shift_b / zc) - tc) <= tol || smooth_step) && zc < found_z) {
+-                found_z = zc;
+-                found_s = sc;
+-                found = true;
++            if (abs((shift_a - shift_b / zc) - tc) <= tol || smooth_step) {
++                if (zc < found_z) {
++                    found_z = zc;
++                    found_s = sc;
++                    found = true;
++                }
++            } else {
++                edge_seen = true;
++                edge_s = u.x - (za > zb ? ta : tb);
+             }
+         }
+         prev_f = f;
+@@ -964,7 +1038,7 @@ float4 texel(Corner c) : SV_Target {
+     }
+     // A gap is filled from one pixel of the background, never blended
+     // with the near edge beside it.
+-    float2 su = float2(found ? found_s : far_s, u.y);
++    float2 su = float2(found ? found_s : (edge_seen ? edge_s : far_s), u.y);
+     float3 col;
+     if (found) {
+         col = has_bare ? bare.SampleLevel(smooth, su, 0).rgb : picture.SampleLevel(smooth, su, 0).rgb;
+@@ -1379,7 +1453,7 @@ fn ensure_chain(s: &mut Session, latest: &Latest, settings: &Settings) -> Result
+                 .device
+                 .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                     Type: kind,
+-                    NumDescriptors: images.len() as u32,
++                    NumDescriptors: images.len() as u32 + 1,
+                     Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                     NodeMask: 0,
+                 })
+@@ -1399,6 +1473,30 @@ fn ensure_chain(s: &mut Session, latest: &Latest, settings: &Settings) -> Result
+     } else {
+         None
+     };
++    let cache = rtvs.as_ref().and_then(|(_, start, step)| {
++        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
++        let desc = D3D12_RESOURCE_DESC {
++            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
++            Width: u64::from(size.0),
++            Height: size.1,
++            DepthOrArraySize: 1,
++            MipLevels: 1,
++            Format: format,
++            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
++            ..Default::default()
++        };
++        let mut t: Option<ID3D12Resource> = None;
++        // SAFETY: plain creation; a view of it into our heap's last slot.
++        unsafe {
++            s.device
++                .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_SOURCE, None, &mut t)
++                .ok()?;
++            let t = t?;
++            s.device.CreateRenderTargetView(&t, None, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start + images.len() * *step as usize });
++            Some(t)
++        }
++    });
+     tracing::warn!(
+         "VR EXPERIMENT: headset swapchain {}x{}, format {} ({} images, {}) for picture {}x{} format {}",
+         size.0,
+@@ -1410,7 +1508,7 @@ fn ensure_chain(s: &mut Session, latest: &Latest, settings: &Settings) -> Result
+         latest.size.1,
+         latest.format.0
+     );
+-    s.chain = Some(Chain { images, size, format, made_for, rtvs });
++    s.chain = Some(Chain { images, size, format, made_for, rtvs, cache, cached: None });
+     Ok(())
+ }
+ 
+@@ -1570,6 +1668,8 @@ struct PassLook {
+     srgb_target: bool,
+     hud_flat: bool,
+     steps: u32,
++    search: bool,
++    closest: f32,
+ }
+ 
+ /// Records the colour pass into `target` (`height` rows), once per eye,
+@@ -1626,6 +1726,9 @@ unsafe fn record_colour(
+     if look.hud_flat {
+         flags |= 4;
+     }
++    if look.search {
++        flags |= 8;
++    }
+     // SAFETY: the caller's promise.
+     unsafe {
+         let base = 3 * slot;
+@@ -1668,7 +1771,7 @@ unsafe fn record_colour(
+                 far.to_bits(),
+                 inverted,
+                 eye_flags,
+-                0.2f32.to_bits(),
++                look.closest.to_bits(),
+                 depth_uv[0].to_bits(),
+                 depth_uv[1].to_bits(),
+                 look.steps,
+@@ -1716,6 +1819,30 @@ fn copy_to_chain(s: &mut Session, latest: &Latest, settings: &Settings, quad_wid
+     };
+     let (size, format) = (chain.size, chain.format);
+     let target = chain.rtvs.as_ref().map(|(_, start, step)| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start + index as usize * *step as usize });
++    let cache = chain.cache.clone();
++    let cache_rtv = chain.rtvs.as_ref().map(|(_, start, step)| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start + chain.images.len() * *step as usize });
++    let key = (
++        latest.frame,
++        [
++            settings.brightness,
++            settings.contrast,
++            settings.saturation,
++            settings.gamma,
++            settings.ipd,
++            settings.depth,
++            settings.distance,
++            quad_width,
++            settings.closest,
++            settings.stereo as f32,
++            settings.steps as f32,
++            f32::from(u8::from(settings.hud_flat)),
++            f32::from(u8::from(settings.search)),
++        ]
++        .iter()
++        .map(|v| v.to_bits())
++        .collect::<Vec<u32>>(),
++    );
++    let fresh = chain.cached.as_ref() != Some(&key);
+     let slot = s.next_list;
+     s.next_list = (slot + 1) % s.lists.len();
+     wait_fence(&s.fence, s.lists[slot].2);
+@@ -1747,6 +1874,8 @@ fn copy_to_chain(s: &mut Session, latest: &Latest, settings: &Settings, quad_wid
+                     srgb_target,
+                     hud_flat: settings.hud_flat,
+                     steps: settings.steps,
++                    search: settings.search,
++                    closest: settings.closest,
+                 };
+                 let inputs = PassInputs {
+                     picture: &latest.texture,
+@@ -1765,7 +1894,35 @@ fn copy_to_chain(s: &mut Session, latest: &Latest, settings: &Settings, quad_wid
+                 } else {
+                     vec![Eye { x: 0, width: size.0, shift: [0.0, 0.0] }]
+                 };
+-                record_colour(&s.device, list, colour, pipeline, slot, &inputs, target, size.1, &eyes, look);
++                match (cache.as_ref(), cache_rtv) {
++                    (Some(cache), Some(cache_rtv)) => {
++                        if fresh {
++                            list.ResourceBarrier(&[crate::host::transition(
++                                cache,
++                                D3D12_RESOURCE_STATE_COPY_SOURCE,
++                                D3D12_RESOURCE_STATE_RENDER_TARGET,
++                            )]);
++                            record_colour(&s.device, list, colour, pipeline, slot, &inputs, cache_rtv, size.1, &eyes, look);
++                            list.ResourceBarrier(&[crate::host::transition(
++                                cache,
++                                D3D12_RESOURCE_STATE_RENDER_TARGET,
++                                D3D12_RESOURCE_STATE_COPY_SOURCE,
++                            )]);
++                        }
++                        list.ResourceBarrier(&[crate::host::transition(
++                            &image,
++                            D3D12_RESOURCE_STATE_RENDER_TARGET,
++                            D3D12_RESOURCE_STATE_COPY_DEST,
++                        )]);
++                        list.CopyResource(&image, cache);
++                        list.ResourceBarrier(&[crate::host::transition(
++                            &image,
++                            D3D12_RESOURCE_STATE_COPY_DEST,
++                            D3D12_RESOURCE_STATE_RENDER_TARGET,
++                        )]);
++                    }
++                    _ => record_colour(&s.device, list, colour, pipeline, slot, &inputs, target, size.1, &eyes, look),
++                }
+             }
+             _ => {
+                 list.ResourceBarrier(&[
+@@ -1804,6 +1961,11 @@ fn copy_to_chain(s: &mut Session, latest: &Latest, settings: &Settings, quad_wid
+         return Err(error());
+     }
+     sent.map_err(|e| format!("signal: {e}"))?;
++    if let Some(chain) = s.chain.as_mut()
++        && chain.cache.is_some()
++    {
++        chain.cached = Some(key);
++    }
+     Ok(true)
+ }
+ 
+@@ -1952,7 +2114,7 @@ mod tests {
+             let pipeline = colour.pipeline(&device, target_format).expect("the colour pipeline");
+             let srgb = target_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+             let inputs = PassInputs { picture: &source, picture_format: DXGI_FORMAT_R8G8B8A8_UNORM, bare: None, depth: None };
+-            let look = PassLook { tone, srgb_target: srgb, hud_flat: true, steps: 32 };
++            let look = PassLook { tone, srgb_target: srgb, hud_flat: true, steps: 32, search: false, closest: 0.2 };
+             record_colour(&device, &list, &colour, &pipeline, 0, &inputs, rtv1, 2, &[Eye { x: 0, width: 2, shift: [0.0, 0.0] }], look);
+             // Read the target back (rows 256 bytes apart).
+             let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+@@ -2005,7 +2167,7 @@ mod tests {
+     /// red is four times its column, with depth `z` per column (inverted,
+     /// infinite far, near 0.05) and shift `shift`; the red of each output
+     /// column. `None` without a D3D12 device.
+-    fn stereo_on_the_card(z: &dyn Fn(usize) -> f32, shift: [f32; 2]) -> Option<Vec<u8>> {
++    fn stereo_on_the_card(z: &dyn Fn(usize) -> f32, shift: [f32; 2], search: bool) -> Option<Vec<u8>> {
+         const W: usize = 64;
+         // SAFETY: plain creation and recording on our own objects; buffers
+         // mapped while no work uses them.
+@@ -2098,7 +2260,7 @@ mod tests {
+             let pipeline = colour.pipeline(&device, DXGI_FORMAT_R8G8B8A8_UNORM).expect("the colour pipeline");
+             let frame = DepthFrame { texture: depth.clone(), render: [W as u32, 1], near: 0.05, far: f32::INFINITY, inverted: true };
+             let inputs = PassInputs { picture: &picture, picture_format: DXGI_FORMAT_R8G8B8A8_UNORM, bare: None, depth: Some(&frame) };
+-            let look = PassLook { tone: [0.0, 1.0, 1.0, 1.0], srgb_target: false, hud_flat: true, steps: 32 };
++            let look = PassLook { tone: [0.0, 1.0, 1.0, 1.0], srgb_target: false, hud_flat: true, steps: 32, search, closest: 0.2 };
+             record_colour(&device, &list, &colour, &pipeline, 0, &inputs, rtv, 1, &[Eye { x: 0, width: W as u32, shift }], look);
+             list.ResourceBarrier(&[crate::host::transition(&target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+             list.CopyTextureRegion(&placed(&readback, 0, DXGI_FORMAT_R8G8B8A8_UNORM), 0, 0, 0, &whole(&target), None);
+@@ -2122,7 +2284,7 @@ mod tests {
+         // columns 28 to 35, moves 4 left: shift = a - b / z with a = 4 px
+         // and b = 8 px·m.
+         let z = |c: usize| if (28..36).contains(&c) { 1.0 } else { 1.0e6 };
+-        let Some(reds) = stereo_on_the_card(&z, [4.0 / 64.0, 8.0 / 64.0]) else { return };
++        let Some(reds) = stereo_on_the_card(&z, [4.0 / 64.0, 8.0 / 64.0], true) else { return };
+         eprintln!("stereo pass ran on the card: {reds:?}");
+         let col = |out: usize| i32::from(reds[out]) / 4;
+         // Background: column 6 shown at 10, 36 at 40.
+@@ -2138,7 +2300,27 @@ mod tests {
+             assert!(!(28..36).contains(&col(out)), "column {out}: {reds:?}");
+         }
+         // No shift: the picture as it is.
+-        let reds = stereo_on_the_card(&z, [0.0, 0.0]).expect("as above");
++        let reds = stereo_on_the_card(&z, [0.0, 0.0], true).expect("as above");
++        assert!((0..64).all(|c| i32::from(reds[c]) / 4 == c as i32), "{reds:?}");
++    }
++
++    #[test]
++    fn the_fast_stereo_pass_moves_near_and_far_apart() {
++        let z = |c: usize| if (28..36).contains(&c) { 1.0 } else { 1.0e6 };
++        let Some(reds) = stereo_on_the_card(&z, [4.0 / 64.0, 8.0 / 64.0], false) else { return };
++        eprintln!("fast stereo pass: {reds:?}");
++        let col = |out: usize| i32::from(reds[out]) / 4;
++        // Away from the block: the background 4 right; inside it: the
++        // block 4 left.
++        assert_eq!(col(10), 6, "{reds:?}");
++        assert_eq!(col(50), 46, "{reds:?}");
++        assert_eq!(col(27), 31, "{reds:?}");
++        // Around its edges the picture stretches: in order, never from the
++        // far end of the row.
++        for w in reds[16..48].windows(2) {
++            assert!(w[1] + 8 >= w[0], "{reds:?}");
++        }
++        let reds = stereo_on_the_card(&z, [0.0, 0.0], false).expect("as above");
+         assert!((0..64).all(|c| i32::from(reds[c]) / 4 == c as i32), "{reds:?}");
+     }
+ 
+@@ -2148,11 +2330,13 @@ mod tests {
+         // picture is stretched and squeezed but keeps its order, with no
+         // tears or doubled columns.
+         let z = |c: usize| 2.0 + c as f32 * 0.25;
+-        let Some(reds) = stereo_on_the_card(&z, [3.0 / 64.0, 4.0 / 64.0]) else { return };
+-        eprintln!("slope: {reds:?}");
+-        let cols: Vec<i32> = reds.iter().map(|r| i32::from(*r) / 4).collect();
+-        for w in cols[1..60].windows(2) {
+-            assert!(w[1] >= w[0] && w[1] - w[0] <= 2, "{cols:?}");
++        for search in [true, false] {
++            let Some(reds) = stereo_on_the_card(&z, [3.0 / 64.0, 4.0 / 64.0], search) else { return };
++            eprintln!("slope (search {search}): {reds:?}");
++            let cols: Vec<i32> = reds.iter().map(|r| i32::from(*r) / 4).collect();
++            for w in cols[1..60].windows(2) {
++                assert!(w[1] >= w[0] && w[1] - w[0] <= 2, "{cols:?}");
++            }
+         }
+     }
+ 
+@@ -2167,7 +2351,9 @@ steps = 48
+         assert_eq!((s.stereo, s.ipd, s.depth, s.hud_flat, s.steps), (1, 0.07, 1.5, false, 48));
+         assert_eq!(parse("stereo = swap").stereo, -1);
+         let d = parse("");
+-        assert_eq!((d.stereo, d.hud_flat, d.steps), (0, true, 32));
++        assert_eq!((d.stereo, d.hud_flat, d.steps, d.search), (0, true, 16, false));
++        let m = parse("method = search\nclosest = 1.5");
++        assert_eq!((m.search, m.closest), (true, 1.5));
+     }
+ 
+     #[test]
+-- 
+2.56.0.windows.1
+
