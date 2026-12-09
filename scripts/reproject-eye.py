@@ -4,6 +4,8 @@ Example: python scripts/reproject-eye.py frame.png depth.npy right.png --hfov 90
 Requires NumPy and Pillow. Depth is camera-forward distance in metres (H x W).
 Use the source camera's horizontal field of view in degrees. Offset is measured
 from the source eye, positive to the right. Output alpha is zero for holes.
+Pass --reference with a rendered target-eye capture of the same static scene
+to compare RGB error before and after the warp over the same covered pixels.
 """
 
 import argparse
@@ -47,12 +49,27 @@ def main():
     parser.add_argument("output", help="output PNG path")
     parser.add_argument("--hfov", type=float, required=True)
     parser.add_argument("--offset", type=float, required=True)
+    parser.add_argument("--reference", help="rendered target-eye capture for comparison")
     args = parser.parse_args()
     try:
         with Image.open(args.colour) as image:
             rgb = np.asarray(image.convert("RGB"))
         depth = np.load(args.depth, allow_pickle=False)
         output = reproject(rgb, depth, args.hfov, args.offset)
+        if args.reference:
+            with Image.open(args.reference) as image:
+                reference = np.asarray(image.convert("RGB"))
+            if reference.shape != rgb.shape:
+                raise ValueError("Reference and source must have matching dimensions")
+            covered = output[:, :, 3] != 0
+            if covered.any():
+                target = reference[covered].astype(np.int16)
+                baseline_error = np.abs(rgb[covered] - target).mean()
+                warped_error = np.abs(output[:, :, :3][covered] - target).mean()
+                print(f"Covered-pixel mean absolute RGB error (0-255): "
+                      f"source {baseline_error:.3f}, reprojected {warped_error:.3f}")
+            else:
+                print("No covered pixels for reference comparison")
         Image.fromarray(output).save(args.output, format="PNG")
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
