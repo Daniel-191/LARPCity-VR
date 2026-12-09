@@ -86,7 +86,7 @@ fn target(a: &Args) -> Result<(matrix::Vec3, Option<Sample>), String> {
     let all = samples(a)?;
     let s = match a.sample {
         Some(n) => all.iter().rev().find(|s| s.number == n).copied().ok_or(format!("no sample #{n} in vise.log"))?,
-        None => *all.last().ok_or("no camera samples in vise.log yet: use Rift S VR 0.1 -> Sample game camera")?,
+        None => *all.last().ok_or("no camera samples in vise.log yet: use Rift S VR 0.2 -> Sample game camera")?,
     };
     Ok((s.position, Some(s)))
 }

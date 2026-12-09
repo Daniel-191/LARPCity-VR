@@ -63,9 +63,24 @@ What the run showed:
 
 **Next step.** Find the live scene camera. The VISE camera sampler gives its world position, and a read-only external memory scan of the running `larp.exe` can then list every rigid 4×4 matrix at that position. Those are the candidate camera structs to hook instead.
 
+## First live camera scan
+
+On 9 December 2026, Rift S VR 0.2 reported the following gameplay camera poses. The scanner used sample 3 with a 0.15 m tolerance.
+
+| Sample | Position (m) | Pitch, roll, yaw (rad) | FOV |
+| --- | --- | --- | --- |
+| 2 | (−662.904, 216.862, 4.664) | (−0.198, 0.000, 1.078) | 46.4° |
+| 3 | (−667.249, 213.412, 4.416) | (−0.162, 0.000, 0.249) | 46.4° |
+
+The first pass read 14.55 GB in 42.9 seconds. Of 1,548 matches, 132 were private row-major camera matrices, 248 were private row-major view matrices and 1,168 were mapped row-major view matrices. All 132 private cameras shared one allocation. Examples at allocation offsets +0x2FB1F800, +0x2FBB62F0 and +0x2FBD42F0 matched the sampled forward direction on −axis2 to 0.0° at the displayed precision. Of the 132 cameras, 118 had a private view match at camera +0x180, and 59 of those also had one at +0x280. Those distances can help recognise the layout in a fresh session.
+
+In runner commit `00af3db`, the known viewport record has its camera at +0xC0 (`crates/larp-game/src/hooks.rs`). The earlier experiment found views at record +0x40 and +0x140, or −0x80 and +0x80 relative to that camera. That layout does not account for the repeated +0x180/+0x280 pair by itself. The existing `apps/larp/src/hooks.rs` camera callback reads a viewport for frame generation. A match in this scan does not establish that callback as its writer.
+
+The sampled addresses were outside the title image range reported for this build and session (base 0x7FFE807D0000, size 184995840 bytes). A private allocation alone does not identify its allocator or writer. The driver recorded a subsequent 90.1° yaw change, then its log ended before the first follow result. The game restarted, invalidating the saved addresses. The first pass establishes camera copies in process memory. Identifying the writer and the copy consumed by the scene pass requires further evidence.
+
 ## Experimental install on the target PC
 
-At the user's request, the experiment is installed into the real runner:
+The official runner has since been restored (verified SHA-256 `81C91BD9CB52651537B29D1D1E05B83B15B553514357D7AD21EEED4DB2C8F897`). The following describes the earlier experimental installation:
 - `bin\larp.exe` is replaced. The original is `bin\larp.exe.official-v1.2.4`, SHA-256 `81C9…F897`.
 - `bin\launch.ps1` has three added lines that set `LARP_EYE_OFFSET_FILE`, `LARP_CAPTURE` and `LARP_FRAME_GENERATION=off`. The original is `bin\launch.ps1.official-v1.2.4`.
 - The offset is read live from `vr-experiment\eye-offset.txt` (metres, 0 = off). Captures go to `vr-experiment\captures`.

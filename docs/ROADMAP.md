@@ -9,7 +9,7 @@ This page is the full plan. Each phase says **why** it matters, **what to do**, 
 ```
 Phase 0  Foundations                 ██████████  done
 Phase 1  Prove the headset works     ██████████  done: tracking and stereo depth confirmed
-Phase 2  Read the game camera        ████░░░░░░  sampler written, not run in game yet
+Phase 2  Read the game camera        ██████████  done: position, rotation and FOV sampled
 Phase 3  Find the real scene camera  ██░░░░░░░░  ◀ CURRENT BLOCKER
 Phase 4  Game picture in the headset ░░░░░░░░░░
 Phase 5  Real stereo (two eyes)      ░░░░░░░░░░
@@ -50,14 +50,14 @@ What exists today:
 
 **Done when:** the VR cockpit renders in the Rift S with correct head tracking and depth.
 
-## Phase 2 – Read the game camera 🔶
+## Phase 2 – Read the game camera ✅
 
 **Why:** before we can move the camera, we need its true position in the world to recognise it in memory.
 
-- [ ] Install VISE v0.3.1 (game profile 1.0.2.1) into the runner.
-- [ ] Copy `vise/rifts_camera.luau` into the runner's `bin\scripts\` folder (see README).
-- [ ] In free roam, park the car, run *Rift S VR 0.1 → Sample game camera*, turn the camera, sample again.
-- [ ] Save the two `vise.log` samples (position, yaw, FOV) for Phase 3.
+- [x] Install VISE v0.3.1 (game profile 1.0.2.1) into the runner.
+- [x] Copy `vise/rifts_camera.luau` into the runner's `bin\scripts\` folder (see README).
+- [x] Sample the gameplay camera in free roam with *Rift S VR 0.2* and verify that the turn action changes yaw (90.1° measured).
+- [x] Record two camera poses and FOV for Phase 3. See [the first live scan](research/runner-findings.md#first-live-camera-scan).
 
 **Done when:** we have the scene camera's world position and rotation for a known spot.
 
@@ -65,7 +65,7 @@ What exists today:
 
 **Why:** our eye-offset patch moved camera records the renderer doesn't actually draw from. We need the matrix the scene pass really reads. Details: [research/runner-findings.md](research/runner-findings.md).
 
-- [x] Write a **read-only** memory scanner (new tool in `runner/`) that lists every 4×4 matrix in `larp.exe` memory whose position matches the Phase 2 sample. Done: [`runner/camscan`](../runner/camscan/README.md), tested against a fake process; not yet run on the game.
+- [x] Write a **read-only** memory scanner that lists camera and view matrices at the sampled position. [`runner/camscan`](../runner/camscan/README.md) passed its fixture tests and found 1,548 candidates on its first live scan.
 - [ ] Re-sample after moving the camera; keep only matrices that followed it.
 - [ ] Check the candidates in the runner source: the camera struct the game fills before rendering, or the GPU constant buffer `larp_gpu` uploads.
 - [ ] Retarget the eye-offset patch to the best candidate (new patch `0005`).

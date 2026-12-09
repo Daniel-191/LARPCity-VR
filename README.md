@@ -15,7 +15,7 @@ First target: sit in a parked car, look around in real 3D, and keep steering ind
 | ✅ | Stereo cockpit camera maths + browser demo | Done |
 | ✅ | Standalone VR cockpit app (OpenXR) | Built, passes simulated tests |
 | ✅ | Confirm it on a real Rift S | Tracking and stereo depth confirmed (9 Dec 2026) |
-| 🔶 | Read the game's camera (VISE sampler) | Written, needs in-game test |
+| ✅ | Read the game's camera (VISE sampler) | Position, rotation and FOV sampled in free roam |
 | 🔴 | Find and move the game's real scene camera | **Current blocker** |
 | ⬜ | Game image in the headset → real stereo → comfort → one-click install | Planned |
 
@@ -69,10 +69,10 @@ Sit facing forward and double-click **`Play/Run-VR-Cockpit.cmd`**. Keep the blac
 <details>
 <summary><strong>Advanced: in-game camera sampler (VISE)</strong></summary>
 
-For testers who already run LarpCity with **VISE v0.3.1** (game profile 1.0.2.1). It only reads the camera; it changes nothing.
+For testers who already run LarpCity with **VISE v0.3.1** (game profile 1.0.2.1).
 
 1. Copy [`vise/rifts_camera.luau`](vise/rifts_camera.luau) into the `scripts` folder next to your runner's `larp.exe`, usually `%LOCALAPPDATA%\CNF-Larp-Community\bin\scripts\`.
-2. In free roam open **Extensions & Custom Menus → Rift S VR 0.1 → Sample game camera**. Turn the camera and sample again.
+2. Park in free roam. Press **F4** or **Insert** and open **Extensions & Custom Menus → Rift S VR 0.2 → Sample game camera**. The **Turn camera 90 deg, then sample** and **Tilt camera down, then sample** actions move the gameplay camera before taking a reading.
 3. Results appear in `vise.log` next to `larp.exe`. To uninstall, delete `rifts_camera.luau` and restart.
 
 </details>

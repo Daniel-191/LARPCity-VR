@@ -22,7 +22,7 @@ For each candidate it prints which of its axes points along the camera direction
 ## Use
 
 1. Build once: `cargo build --release` in this folder.
-2. In free roam with the car parked, take a VISE sample (*Rift S VR 0.1 → Sample game camera*).
+2. For a hands-off run, park in free roam with **Rift S VR 0.2** loaded, double-click **`Find-Camera.cmd`**, approve the Windows elevation prompt and leave the mouse idle. The driver samples, scans, turns, tilts and turns again. Read `camscan-last.txt` for the results. For a manual run, start with *Rift S VR 0.2 → Sample game camera* and continue below.
 3. Double-click **`Scan-Camera.cmd`**. LarpCity runs as administrator, so Windows asks for admin rights first. The results go to `camscan-last.txt`, and the candidate list to `camscan-candidates.txt`.
 4. Turn the camera, take another sample, then double-click **`Follow-Camera.cmd`**. Only the candidates that moved to the new sample are kept. Repeat until a handful are left.
 
