@@ -1,0 +1,43 @@
+name: Hardware test report
+description: Share results from running the headset checks or sampler on real hardware
+title: "[Test]: "
+labels: ["hardware-test"]
+body:
+  - type: markdown
+    attributes:
+      value: Physical-hardware results help verify the roadmap. Remove personal paths and usernames from any output.
+  - type: dropdown
+    id: test
+    attributes:
+      label: Which test did you run?
+      multiple: true
+      options:
+        - Check-Rift-S.cmd
+        - Try-Stereo-Cubes.cmd
+        - VISE camera sampler
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: headset
+    attributes:
+      label: Headset and runtime
+      placeholder: e.g. Rift S, Meta Quest Link, SteamVR
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Worked as described
+        - Partly worked
+        - Failed
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Paste rift-report.txt or the relevant vise.log lines.
+      render: shell

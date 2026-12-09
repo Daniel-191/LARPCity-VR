@@ -71,6 +71,10 @@ The [cockpit camera](src/cockpit.c) takes a vehicle seat pose and two OpenXR eye
 
 **Roadmap.** First, confirm headset detection and in-game camera sampling on the target PC. Then verify that the runner can supply independent left- and right-eye images for one simulation frame. The first in-headset acceptance test is a parked car: lean towards the dashboard, check depth against a distant landmark, and turn your head while the steering stays centred.
 
+## Contributing
+
+Contributions and hardware test reports are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md) first.
+
 ## Distribution and rights
 
 > [!WARNING]
@@ -85,6 +89,6 @@ This is an independent community project. Rockstar Games, Take-Two Interactive, 
 | [Khronos OpenXR 1.1.43](https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/tag/release-1.1.43) | The distribution includes OpenXR headers, the Windows loader and import library, and the upstream `hello_xr` sample. Preserve the [bundled licence](vendor/share/doc/openxr/LICENSE) and notices when redistributing these components. |
 | [VISE v0.3.1](https://github.com/letilav0/VISE/tree/v0.3.1) | The Luau sampler uses the menu bridge supplied by the user’s VISE installation. Refer to the upstream project for its terms. |
 
-The bundled OpenXR licence applies to its covered components. This repository does not currently specify a separate licence for the project’s original code.
+The project’s original code is released under the [GNU GPL v3.0](LICENSE). The bundled OpenXR licence applies to its covered components.
 
-**Rights concerns.** To flag a specific file, identify its repository path and the material at issue. Please keep personal contact information and proprietary evidence out of public issues. Rights holders seeking formal removal can use [GitHub’s DMCA takedown process](https://docs.github.com/en/site-policy/content-removal-policies/dmca-takedown-policy).
+**Rights concerns.** To flag a specific file, identify its repository path and the material at issue. Please keep personal contact information and proprietary evidence out of public issues. Security vulnerabilities should be reported privately as described in [SECURITY.md](SECURITY.md). Rights holders seeking formal removal can use [GitHub’s DMCA takedown process](https://docs.github.com/en/site-policy/content-removal-policies/dmca-takedown-policy).

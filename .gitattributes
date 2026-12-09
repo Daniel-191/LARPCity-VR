@@ -1,0 +1,16 @@
+* text=auto eol=lf
+
+# Windows scripts need CRLF to run reliably in cmd.exe
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.sln text eol=crlf
+*.vcxproj text eol=crlf
+
+# Binary files
+*.dll binary
+*.exe binary
+*.lib binary
+*.wasm binary
+*.png binary
+*.jpg binary
+*.zip binary

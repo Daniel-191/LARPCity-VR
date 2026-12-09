@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # Keeps any GitHub Actions workflows on patched versions.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels: ["dependencies"]
