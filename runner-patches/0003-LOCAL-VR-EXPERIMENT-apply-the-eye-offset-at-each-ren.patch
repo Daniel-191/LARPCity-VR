@@ -1,0 +1,108 @@
+From a39eeb89871503106cbb82a1c59e7c545ca00ad5 Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:46:19 +0000
+Subject: [PATCH 3/4] LOCAL VR EXPERIMENT: apply the eye offset at each render
+ frame begin
+
+The slot viewports' refresh is not called per frame in game; use the
+frame token hook and include the frame's viewport records.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/larp/src/eyeoffset.rs |  5 +++--
+ apps/larp/src/hooks.rs     | 22 ++++++++++++++++++++++
+ apps/larp/src/subrender.rs | 18 ++++++++++--------
+ 3 files changed, 35 insertions(+), 10 deletions(-)
+
+diff --git a/apps/larp/src/eyeoffset.rs b/apps/larp/src/eyeoffset.rs
+index 742e04e..84bd385 100644
+--- a/apps/larp/src/eyeoffset.rs
++++ b/apps/larp/src/eyeoffset.rs
+@@ -261,10 +261,11 @@ pub fn after_refresh(viewports: &[usize], tick: Option<u32>) {
+         s.written.insert(address, at);
+         moved += 1;
+     }
+-    if s.refreshes == 1 || s.refreshes % 600 == 0 {
++    if s.refreshes == 1 || s.refreshes % 300 == 0 {
+         tracing::warn!(
+-            "VR EXPERIMENT: slot viewports refreshed {} times; {moved} moved this time; game tick {}",
++            "VR EXPERIMENT: {} frames; {} viewports seen, {moved} moved this frame; offset {metres} m; game tick {}",
+             s.refreshes,
++            viewports.iter().filter(|&&a| a != 0).count(),
+             tick.map_or("unknown".into(), |t| t.to_string())
+         );
+     }
+diff --git a/apps/larp/src/hooks.rs b/apps/larp/src/hooks.rs
+index 87d70bd..4a63a62 100644
+--- a/apps/larp/src/hooks.rs
++++ b/apps/larp/src/hooks.rs
+@@ -1083,9 +1083,31 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
+     larp_hle::reflex::frame_posted(token);
+     larp_hle::dlss::render_frame_begins();
+     crate::hud_virtual::frame_begins();
++    eye_offset_frame();
+     original(token)
+ }
+ 
++/// LOCAL VR EXPERIMENT (`crate::eyeoffset`): at each render-thread frame
++/// begin, the frame's viewport records in use (both indices) and the
++/// render threads' slot viewports.
++fn eye_offset_frame() {
++    let mut viewports = Vec::with_capacity(16);
++    if let Some((v, base, _)) = VIEWPORTS.get() {
++        for &at in &v.index {
++            // SAFETY: the title's index dword in its mapped image.
++            let index = unsafe { ((base + at) as *const i32).read_volatile() };
++            if (0..16).contains(&index) {
++                let record = base + v.table + index as usize * v.record;
++                if !viewports.contains(&record) {
++                    viewports.push(record);
++                }
++            }
++        }
++    }
++    viewports.extend(crate::subrender::slot_viewport_addresses());
++    crate::eyeoffset::after_refresh(&viewports, crate::subrender::game_tick());
++}
++
+ /// Detours the title's in-game tick and its render thread's posting of a
+ /// frame's token item in the image at `base`, if it is a build we have them
+ /// for: the driver's low latency mode then decides when a frame's
+diff --git a/apps/larp/src/subrender.rs b/apps/larp/src/subrender.rs
+index d84220b..93c830a 100644
+--- a/apps/larp/src/subrender.rs
++++ b/apps/larp/src/subrender.rs
+@@ -538,23 +538,25 @@ extern "system" fn viewports_refresh(a: usize, b: usize, c: usize, d: usize) ->
+     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(VIEWPORTS_REFRESH.load(Ordering::Acquire)) };
+     let result = original(a, b, c, d);
+     slot_viewports();
+-    eye_offset();
+     result
+ }
+ 
+-/// LOCAL VR EXPERIMENT (`crate::eyeoffset`): the slot viewports, after the
+-/// title refreshed them and the added threads' copies were made.
+-fn eye_offset() {
+-    let Some(live) = LIVE.get() else { return };
++/// LOCAL VR EXPERIMENT (`crate::eyeoffset`): the slot viewports' addresses
++/// (non-zero ones), empty without added recording threads.
++pub(crate) fn slot_viewport_addresses() -> Vec<usize> {
++    let Some(live) = LIVE.get() else { return Vec::new() };
+     let highest = live.added.iter().copied().max().unwrap_or(BUILT as u8);
+     let (_, count) = elements(By::Slot, highest);
+     let table = live.homes[live.table.slot_viewports.table] as *const usize;
+     // SAFETY: the table of ours, `count` pointers long (`elements`).
+-    let viewports: Vec<usize> = (0..count).map(|i| unsafe { table.add(i).read() }).collect();
++    (0..count).map(|i| unsafe { table.add(i).read() }).filter(|&a| a != 0).collect()
++}
++
++/// LOCAL VR EXPERIMENT: the title's live game tick count, if known.
++pub(crate) fn game_tick() -> Option<u32> {
+     let tick = TICK_AT.load(Ordering::Relaxed);
+     // SAFETY: the title's game tick dword in its mapped image.
+-    let tick = (tick != 0).then(|| unsafe { (tick as *const u32).read_volatile() });
+-    crate::eyeoffset::after_refresh(&viewports, tick);
++    (tick != 0).then(|| unsafe { (tick as *const u32).read_volatile() })
+ }
+ 
+ /// Where the title's live game tick count is (`WatchedRings.live_counter`), 0 if unknown.

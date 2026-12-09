@@ -1,0 +1,371 @@
+From 62b588972bb68599c58dd4b52c1d78218947e763 Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:31:01 +0000
+Subject: [PATCH 1/4] LOCAL VR EXPERIMENT: eye offset on the slot viewports
+
+LARP_EYE_OFFSET_M=<m> moves the camera of the render threads' slot
+viewports along its right axis after the title refreshes them, rewriting
+the view and composite matrices found in the 0x730-byte viewport. It
+logs the discovered layout and the game tick. Not for upstream.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/larp/src/eyeoffset.rs | 292 +++++++++++++++++++++++++++++++++++++
+ apps/larp/src/main.rs      |   1 +
+ apps/larp/src/subrender.rs |  22 +++
+ 3 files changed, 315 insertions(+)
+ create mode 100644 apps/larp/src/eyeoffset.rs
+
+diff --git a/apps/larp/src/eyeoffset.rs b/apps/larp/src/eyeoffset.rs
+new file mode 100644
+index 0000000..a258f6f
+--- /dev/null
++++ b/apps/larp/src/eyeoffset.rs
+@@ -0,0 +1,292 @@
++//! LOCAL VR EXPERIMENT, not for upstream: `LARP_EYE_OFFSET_M=<metres>`
++//! moves the camera of the render threads' slot viewports sideways along
++//! its right axis, after the title refreshes them (`subrender.rs`
++//! `viewports_refresh`). One fixed offset per run: run once with +0.032
++//! and once with -0.032, capture the same parked scene, and compare a near
++//! object with a distant one. It answers one question: can the rendered
++//! view be steered from the viewport struct?
++//!
++//! The struct (0x730 bytes, as `larp_game::hooks::Viewports` describes
++//! the frame's records) holds the camera matrix at +0xC0: rows right, up,
++//! back and position, a world point = camera point x matrix. The title may
++//! also keep matrices derived from it. At the first refresh each 16-byte
++//! aligned 4x4 in the struct is classified against the camera:
++//! - view: camera x M = identity (the camera's inverse);
++//! - composite: camera x M = a perspective projection (view x projection);
++//! each also in transposed (column) form. All found are logged, and on
++//! every refresh they are rewritten for the moved camera.
++
++use std::collections::HashMap;
++use std::sync::{Mutex, OnceLock};
++
++pub type M4 = [[f32; 4]; 4];
++
++const CAMERA: usize = 0xC0;
++const SIZE: usize = 0x730;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Kind {
++    View,
++    Composite,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Found {
++    pub offset: usize,
++    pub kind: Kind,
++    pub transposed: bool,
++}
++
++pub fn mul(a: &M4, b: &M4) -> M4 {
++    let mut r = [[0.0; 4]; 4];
++    for i in 0..4 {
++        for j in 0..4 {
++            r[i][j] = (0..4).map(|k| a[i][k] * b[k][j]).sum();
++        }
++    }
++    r
++}
++
++pub fn transpose(m: &M4) -> M4 {
++    let mut r = [[0.0; 4]; 4];
++    for i in 0..4 {
++        for j in 0..4 {
++            r[i][j] = m[j][i];
++        }
++    }
++    r
++}
++
++/// Inverse of a rigid camera matrix (rotation rows, then position row).
++pub fn rigid_inverse(m: &M4) -> M4 {
++    let mut r = [[0.0; 4]; 4];
++    for i in 0..3 {
++        for j in 0..3 {
++            r[i][j] = m[j][i];
++        }
++    }
++    for j in 0..3 {
++        r[3][j] = -(0..3).map(|k| m[3][k] * m[j][k]).sum::<f32>();
++    }
++    r[3][3] = 1.0;
++    r
++}
++
++fn near(a: f32, b: f32) -> bool {
++    (a - b).abs() <= 1e-3 * (1.0 + a.abs().max(b.abs()))
++}
++
++fn is_identity(m: &M4) -> bool {
++    (0..4).all(|i| (0..4).all(|j| near(m[i][j], if i == j { 1.0 } else { 0.0 })))
++}
++
++/// A perspective projection in row-vector form: x and y scaled alone, z
++/// and w from z only, w = ±z.
++fn is_projection(p: &M4) -> bool {
++    let zero = [(0, 1), (0, 2), (0, 3), (1, 0), (1, 2), (1, 3), (3, 0), (3, 1), (3, 3)];
++    zero.iter().all(|&(i, j)| near(p[i][j], 0.0))
++        && p[0][0].abs() > 0.05
++        && p[1][1].abs() > 0.05
++        && near(p[2][3].abs(), 1.0)
++        && p[3][2].abs() > 1e-6
++}
++
++fn plausible_camera(c: &M4) -> bool {
++    let len = |r: &[f32; 4]| (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
++    (0..3).all(|i| near(len(&c[i]), 1.0) && near(c[i][3], 0.0)) && near(c[3][3], 1.0)
++}
++
++pub fn read(bytes: &[u8], at: usize) -> M4 {
++    let mut m = [[0.0; 4]; 4];
++    for (k, chunk) in bytes[at..at + 64].chunks_exact(4).enumerate() {
++        m[k / 4][k % 4] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
++    }
++    m
++}
++
++pub fn write(bytes: &mut [u8], at: usize, m: &M4) {
++    for k in 0..16 {
++        bytes[at + 4 * k..at + 4 * k + 4].copy_from_slice(&m[k / 4][k % 4].to_le_bytes());
++    }
++}
++
++/// The matrices of a viewport derived from its camera, `None` if the
++/// camera slot does not hold a rigid camera.
++pub fn classify(bytes: &[u8]) -> Option<Vec<Found>> {
++    let camera = read(bytes, CAMERA);
++    if !plausible_camera(&camera) {
++        return None;
++    }
++    let mut found = Vec::new();
++    for offset in (0..=bytes.len() - 64).step_by(16) {
++        if offset == CAMERA {
++            continue;
++        }
++        let raw = read(bytes, offset);
++        if raw.iter().flatten().any(|v| !v.is_finite()) || raw.iter().flatten().all(|&v| v == 0.0) {
++            continue;
++        }
++        for transposed in [false, true] {
++            let m = if transposed { transpose(&raw) } else { raw };
++            let product = mul(&camera, &m);
++            let kind = if is_identity(&product) {
++                Some(Kind::View)
++            } else if is_projection(&product) {
++                Some(Kind::Composite)
++            } else {
++                None
++            };
++            if let Some(kind) = kind {
++                found.push(Found { offset, kind, transposed });
++                break;
++            }
++        }
++    }
++    Some(found)
++}
++
++/// Moves the camera `metres` along its right row and rewrites every
++/// derived matrix in `found` to match. Returns the new position.
++pub fn apply(bytes: &mut [u8], found: &[Found], metres: f32) -> [f32; 3] {
++    let camera = read(bytes, CAMERA);
++    let mut moved = camera;
++    for j in 0..3 {
++        moved[3][j] += metres * camera[0][j];
++    }
++    let view = rigid_inverse(&moved);
++    for f in found {
++        let raw = read(bytes, f.offset);
++        let m = if f.transposed { transpose(&raw) } else { raw };
++        let new = match f.kind {
++            Kind::View => view,
++            // camera x (old view x P) = P
++            Kind::Composite => mul(&view, &mul(&camera, &m)),
++        };
++        write(bytes, f.offset, &if f.transposed { transpose(&new) } else { new });
++    }
++    write(bytes, CAMERA, &moved);
++    [moved[3][0], moved[3][1], moved[3][2]]
++}
++
++fn offset_m() -> Option<f32> {
++    static OFFSET: OnceLock<Option<f32>> = OnceLock::new();
++    *OFFSET.get_or_init(|| {
++        let v = std::env::var("LARP_EYE_OFFSET_M").ok()?.trim().parse::<f32>().ok()?;
++        if v.is_finite() && v.abs() <= 0.5 {
++            tracing::warn!("VR EXPERIMENT: eye offset {v} m on the slot viewports (LARP_EYE_OFFSET_M)");
++            Some(v)
++        } else {
++            tracing::warn!("VR EXPERIMENT: LARP_EYE_OFFSET_M={v} ignored (more than 0.5 m)");
++            None
++        }
++    })
++}
++
++struct State {
++    layout: Option<Vec<Found>>,
++    /// The position we last wrote into each viewport, so a viewport the
++    /// title did not refresh is not moved twice.
++    written: HashMap<usize, [f32; 3]>,
++    refreshes: u64,
++}
++
++/// Called after the title refreshed the slot viewports. `viewports` are
++/// their addresses (zero for none); `tick` is the game tick for the log.
++pub fn after_refresh(viewports: &[usize], tick: Option<u32>) {
++    let Some(metres) = offset_m() else { return };
++    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
++    let mut s = STATE
++        .get_or_init(|| Mutex::new(State { layout: None, written: HashMap::new(), refreshes: 0 }))
++        .lock()
++        .unwrap_or_else(|e| e.into_inner());
++    s.refreshes += 1;
++    let mut moved = 0;
++    for &address in viewports.iter().filter(|&&a| a != 0) {
++        // SAFETY: a live viewport of the title's, SIZE bytes, refreshed by
++        // the call that just returned on this thread.
++        let bytes = unsafe { std::slice::from_raw_parts_mut(address as *mut u8, SIZE) };
++        if s.layout.is_none() {
++            if let Some(found) = classify(bytes) {
++                tracing::warn!(
++                    "VR EXPERIMENT: viewport layout at {address:#x}: camera +{CAMERA:#x}; derived {:?}",
++                    found.iter().map(|f| format!("+{:#x} {:?}{}", f.offset, f.kind, if f.transposed { " (transposed)" } else { "" })).collect::<Vec<_>>()
++                );
++                s.layout = Some(found);
++            }
++        }
++        let Some(layout) = s.layout.clone() else { continue };
++        let now = read(bytes, CAMERA)[3];
++        if s.written.get(&address).is_some_and(|w| near(w[0], now[0]) && near(w[1], now[1]) && near(w[2], now[2])) {
++            continue;
++        }
++        let at = apply(bytes, &layout, metres);
++        s.written.insert(address, at);
++        moved += 1;
++    }
++    if s.refreshes == 1 || s.refreshes % 600 == 0 {
++        tracing::warn!(
++            "VR EXPERIMENT: slot viewports refreshed {} times; {moved} moved this time; game tick {}",
++            s.refreshes,
++            tick.map_or("unknown".into(), |t| t.to_string())
++        );
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn camera() -> M4 {
++        // Yawed 30 degrees, at (10, 20, 5).
++        let (s, c) = 30f32.to_radians().sin_cos();
++        [[c, s, 0.0, 0.0], [-s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [10.0, 20.0, 5.0, 1.0]]
++    }
++
++    fn projection() -> M4 {
++        [[1.2, 0.0, 0.0, 0.0], [0.0, 2.1, 0.0, 0.0], [0.0, 0.0, 0.0, -1.0], [0.0, 0.0, 0.05, 0.0]]
++    }
++
++    fn viewport() -> Vec<u8> {
++        let mut b = vec![0u8; SIZE];
++        let cam = camera();
++        let view = rigid_inverse(&cam);
++        write(&mut b, CAMERA, &cam);
++        write(&mut b, 0x100, &view);
++        write(&mut b, 0x140, &mul(&view, &projection()));
++        write(&mut b, 0x200, &transpose(&mul(&view, &projection())));
++        b
++    }
++
++    #[test]
++    fn finds_view_and_composites() {
++        let found = classify(&viewport()).unwrap();
++        assert_eq!(
++            found,
++            vec![
++                Found { offset: 0x100, kind: Kind::View, transposed: false },
++                Found { offset: 0x140, kind: Kind::Composite, transposed: false },
++                Found { offset: 0x200, kind: Kind::Composite, transposed: true },
++            ]
++        );
++    }
++
++    #[test]
++    fn moves_along_the_right_axis_and_keeps_matrices_consistent() {
++        let mut b = viewport();
++        let found = classify(&b).unwrap();
++        let at = apply(&mut b, &found, 0.032);
++        let (s, c) = 30f32.to_radians().sin_cos();
++        assert!(near(at[0], 10.0 + 0.032 * c) && near(at[1], 20.0 + 0.032 * s) && near(at[2], 5.0));
++        // Still consistent: the moved layout classifies the same way.
++        assert_eq!(classify(&b).unwrap(), found);
++        // The projection inside the composite is unchanged.
++        let cam = read(&b, CAMERA);
++        let p = mul(&cam, &read(&b, 0x140));
++        assert!((0..4).all(|i| (0..4).all(|j| near(p[i][j], projection()[i][j]))));
++    }
++
++    #[test]
++    fn rejects_a_non_camera() {
++        assert!(classify(&vec![0u8; SIZE]).is_none());
++    }
++}
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index e7acea8..41ae549 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -7,6 +7,7 @@ mod advisor;
+ mod agility;
+ mod census;
+ mod copyback;
++mod eyeoffset;
+ mod heap_events;
+ mod hooks;
+ mod host_name;
+diff --git a/apps/larp/src/subrender.rs b/apps/larp/src/subrender.rs
+index 8b6f913..d84220b 100644
+--- a/apps/larp/src/subrender.rs
++++ b/apps/larp/src/subrender.rs
+@@ -538,9 +538,28 @@ extern "system" fn viewports_refresh(a: usize, b: usize, c: usize, d: usize) ->
+     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(VIEWPORTS_REFRESH.load(Ordering::Acquire)) };
+     let result = original(a, b, c, d);
+     slot_viewports();
++    eye_offset();
+     result
+ }
+ 
++/// LOCAL VR EXPERIMENT (`crate::eyeoffset`): the slot viewports, after the
++/// title refreshed them and the added threads' copies were made.
++fn eye_offset() {
++    let Some(live) = LIVE.get() else { return };
++    let highest = live.added.iter().copied().max().unwrap_or(BUILT as u8);
++    let (_, count) = elements(By::Slot, highest);
++    let table = live.homes[live.table.slot_viewports.table] as *const usize;
++    // SAFETY: the table of ours, `count` pointers long (`elements`).
++    let viewports: Vec<usize> = (0..count).map(|i| unsafe { table.add(i).read() }).collect();
++    let tick = TICK_AT.load(Ordering::Relaxed);
++    // SAFETY: the title's game tick dword in its mapped image.
++    let tick = (tick != 0).then(|| unsafe { (tick as *const u32).read_volatile() });
++    crate::eyeoffset::after_refresh(&viewports, tick);
++}
++
++/// Where the title's live game tick count is (`WatchedRings.live_counter`), 0 if unknown.
++static TICK_AT: AtomicUsize = AtomicUsize::new(0);
++
+ /// The particle manager's three arrays at its end: (offset, bytes, fill).
+ fn particle_arrays(s: &Subrender) -> ([(usize, usize, u8); 3], usize) {
+     let all = *s.added.iter().max().unwrap_or(&0) as usize + 1;
+@@ -672,6 +691,9 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
+     let sites: u32 = s.tables.iter().map(|t| t.sites).sum();
+     tracing::debug!("hook: recording threads: {} arrays moved, {sites} instructions aimed at them", s.tables.len());
+     let live = LIVE.get_or_init(|| Live { table: s, base, homes, added });
++    if let Some(w) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.wcheap.as_ref()) {
++        TICK_AT.store(base + w.watched_rings.live_counter, Ordering::Relaxed);
++    }
+     for (i, t) in s.tables.iter().enumerate() {
+         if t.fill == Fill::Ones {
+             // SAFETY: elements of an array of ours.
