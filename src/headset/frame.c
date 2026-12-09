@@ -44,6 +44,7 @@ static int render_views(CockpitSession *s,XrTime time,XrCompositionLayerProjecti
         int drawn=s->draw(s->renderer,i,image,&camera[i]);
         if(!XR_OK(xrReleaseSwapchainImage(surface->chain,&release)) || !drawn) return -1;
         out[i].pose=views[i].pose; out[i].fov=views[i].fov;
+        if(i==0) s->lastEye=views[0].pose;
         out[i].subImage.swapchain=surface->chain;
         out[i].subImage.imageRect.extent=(XrExtent2Di){surface->width,surface->height};
     }
@@ -64,5 +65,14 @@ int cockpit_render_frame(CockpitSession *s) {
     end.layerCount=rendered==1?1:0;end.layers=end.layerCount?layers:NULL;
     if(!XR_OK(xrEndFrame(s->session,&end))) return 0;
     if(rendered==1 && s->submitted++==0) puts("First stereo cockpit frame submitted.");
+    if(rendered==1) s->drawn++; else s->skipped++;
+    if(state.predictedDisplayTime-s->lastReport>=1000000000) {
+        XrVector3f p=s->lastEye.position; XrQuaternionf q=s->lastEye.orientation;
+        printf("frames drawn %u, skipped %u | left eye at %.3f %.3f %.3f m, turn %.2f %.2f %.2f %.2f\n",
+               s->drawn,s->skipped,p.x,p.y,p.z,q.x,q.y,q.z,q.w);
+        fflush(stdout);
+        s->drawn=s->skipped=0; s->lastReport=state.predictedDisplayTime;
+        if(s->snapshotEverySecond) s->snapshot=1;
+    }
     return rendered>=0;
 }

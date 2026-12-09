@@ -39,7 +39,7 @@ static int surfaces(Cockpit *c,XrInstance instance,XrSystemId system){
 }
 static int session_loop(Cockpit *c,XrInstance instance) {
     int running=0,exiting=0;
-    puts("Look forward in your seat. Console controls: R recenter, Q quit.");
+    puts("Look forward in your seat. Console controls: R recenter, S snapshot, Q quit.");
     for(;;){
         XrEventDataBuffer event={XR_TYPE_EVENT_DATA_BUFFER};
         XrResult result;
@@ -56,7 +56,7 @@ static int session_loop(Cockpit *c,XrInstance instance) {
                 if(state==XR_SESSION_STATE_READY && !running){
                     XrSessionBeginInfo info={XR_TYPE_SESSION_BEGIN_INFO};info.primaryViewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
                     if(!OK(xrBeginSession(c->frame.session,&info)))return 0;
-                    running=1;c->frame.recenter=1;
+                    running=1;c->frame.recenter=1;c->frame.snapshot=1;
                 }
                 if(state==XR_SESSION_STATE_STOPPING && running){
                     if(!OK(xrEndSession(c->frame.session)))return 0;
@@ -72,6 +72,7 @@ static int session_loop(Cockpit *c,XrInstance instance) {
         if(_kbhit()){
             int key=_getch();
             if(key=='r'||key=='R')c->frame.recenter=1;
+            if(key=='s'||key=='S')c->frame.snapshot=1;
             if((key=='q'||key=='Q'||key==27) && !exiting){
                 if(!running)return 1;
                 if(!OK(xrRequestExitSession(c->frame.session)))return 0;
@@ -108,6 +109,7 @@ int main(void){
     if(!OK(xrCreateReferenceSpace(c.frame.session,&space,&c.frame.head)))goto done;
     if(!surfaces(&c,instance,system) || !init_scene(&c)){puts("Cockpit graphics initialization failed.");goto done;}
     c.frame.renderer=&c;c.frame.draw=draw_scene;
+    c.frame.snapshotEverySecond=getenv("COCKPIT_SNAPSHOTS")!=NULL;
     status=session_loop(&c,instance)?0:1;
 done:
     close_graphics(&c);

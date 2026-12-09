@@ -66,6 +66,47 @@ static void transform(const Matrix4 *m,const float in[4],float out[4]) {
     for(int i=0;i<4;i++){out[i]=0;for(int j=0;j<4;j++)out[i]+=m->m[i][j]*in[j];}
 }
 typedef struct {Vertex v[MAX_VERTICES];UINT n;const EyeCamera *camera;} Lines;
+/* Saves what was just drawn into the left eye's swapchain image, for checking the
+   headset picture without a mirror app. */
+static void save_snapshot(Cockpit *c,ID3D11RenderTargetView *target,UINT vertices) {
+    ID3D11Resource *image=NULL;ID3D11Texture2D *copy=NULL;
+    ID3D11View_GetResource((ID3D11View*)target,&image);
+    D3D11_TEXTURE2D_DESC desc;ID3D11Texture2D_GetDesc((ID3D11Texture2D*)image,&desc);
+    desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;desc.MiscFlags=0;
+    desc.MipLevels=desc.ArraySize=1;desc.SampleDesc.Count=1;desc.SampleDesc.Quality=0;
+    D3D11_MAPPED_SUBRESOURCE map;FILE *out=NULL;
+    if(SUCCEEDED(ID3D11Device_CreateTexture2D(c->device,&desc,NULL,&copy))){
+        ID3D11DeviceContext_CopySubresourceRegion(c->context,(ID3D11Resource*)copy,0,0,0,0,image,0,NULL);
+        if(SUCCEEDED(ID3D11DeviceContext_Map(c->context,(ID3D11Resource*)copy,0,D3D11_MAP_READ,0,&map))){
+            char name[64];
+            if(c->frame.snapshotEverySecond) snprintf(name,sizeof name,"cockpit-left-eye-%03u.bmp",c->frame.snapshots++);
+            else snprintf(name,sizeof name,"cockpit-left-eye.bmp");
+            out=fopen(name,"wb");
+            if(out){
+                int bgr=desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM||desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+                uint32_t w=desc.Width,h=desc.Height,size=54+w*h*4;
+                unsigned char head[54]={'B','M'};
+                memcpy(head+2,&size,4);head[10]=54;head[14]=40;memcpy(head+18,&w,4);
+                int32_t up=-(int32_t)h;memcpy(head+22,&up,4);head[26]=1;head[28]=32;
+                fwrite(head,1,54,out);
+                for(uint32_t y=0;y<h;y++){
+                    const unsigned char *row=(const unsigned char*)map.pData+y*map.RowPitch;
+                    for(uint32_t x=0;x<w;x++){
+                        const unsigned char *p=row+x*4;unsigned char px[4]={bgr?p[0]:p[2],p[1],bgr?p[2]:p[0],255};
+                        fwrite(px,1,4,out);
+                    }
+                }
+                fclose(out);
+            }
+            ID3D11DeviceContext_Unmap(c->context,(ID3D11Resource*)copy,0);
+        }
+        ID3D11Texture2D_Release(copy);
+    }
+    printf("Snapshot: format %d, %ux%u, %u line vertices, %s\n",(int)desc.Format,desc.Width,desc.Height,vertices,
+           out?"saved":"could not save");
+    fflush(stdout);
+    if(image)ID3D11Resource_Release(image);
+}
 static void line(Lines *l,XrVector3f a,XrVector3f b,const float rgb[3]) {
     if(l->n+2>MAX_VERTICES)return;
     XrVector3f endpoints[]={a,b};
@@ -105,6 +146,7 @@ int draw_scene(void *ptr,int eye,uint32_t image,const EyeCamera *camera) {
     ID3D11DeviceContext_IASetPrimitiveTopology(ctx,D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
     ID3D11DeviceContext_VSSetShader(ctx,c->vs,NULL,0);ID3D11DeviceContext_PSSetShader(ctx,c->ps,NULL,0);
     ID3D11DeviceContext_Draw(ctx,l.n,0);ID3D11DeviceContext_OMSetRenderTargets(ctx,0,NULL,NULL);
+    if(eye==0 && c->frame.snapshot){c->frame.snapshot=0;save_snapshot(c,target,l.n);}
     return SUCCEEDED(ID3D11Device_GetDeviceRemovedReason(c->device));
 }
 void close_graphics(Cockpit *c) {

@@ -16,6 +16,13 @@ typedef struct {
     DrawEye draw;
     void *renderer;
     unsigned submitted;
+    /* Status counters, printed about once a second. */
+    unsigned drawn,skipped;
+    XrTime lastReport;
+    XrPosef lastEye;
+    /* Set to save the next left-eye image; snapshotEverySecond (COCKPIT_SNAPSHOTS=1) numbers them. */
+    int snapshot,snapshotEverySecond;
+    unsigned snapshots;
 } CockpitSession;
 int cockpit_render_frame(CockpitSession *session);
 #endif
