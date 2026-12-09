@@ -1,0 +1,1069 @@
+From 3bf05cdc5fd211c472d8bc9485c22bff1ba1f1d2 Mon Sep 17 00:00:00 2001
+From: Daniel <145261080+Daniel-191@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:54:04 +0000
+Subject: [PATCH] LOCAL VR EXPERIMENT: head look through the game's look input;
+ colour pass
+
+look = game (or on) adds the head's turn since each look camera's last
+call to its LookInputBlock deltas in mousehook's look_pull hook (placed
+too when LARP_VR_FILE is set), so the game turns its own camera and its
+sky, culling and history follow. look = block keeps the per-view block
+turn. A colour pass draws the picture into the headset image with live
+brightness, contrast, saturation, gamma and scale; tested on the card.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/larp-gpu/src/vr.rs        | 714 +++++++++++++++++++++++++++++--
+ crates/larp-hle/src/mousehook.rs |  46 +-
+ 2 files changed, 709 insertions(+), 51 deletions(-)
+
+diff --git a/crates/larp-gpu/src/vr.rs b/crates/larp-gpu/src/vr.rs
+index 573e34f..429a5c7 100644
+--- a/crates/larp-gpu/src/vr.rs
++++ b/crates/larp-gpu/src/vr.rs
+@@ -12,12 +12,21 @@
+ //! width = auto         # metres, `fit` (the game's field of view), or auto
+ //!                      # (3 m in a room, fit otherwise)
+ //! height = 0           # metres up (+) or down (-)
+-//! look = off           # on: the headset's rotation turns the game camera
+-//! yaw = 1              # look scales (1 = one to one, 0 = locked)
++//! look = off             # game (or on): the head turns the game's own camera
++//!                        # through its look input; block: turns the per-view
++//!                        # block only (glitches: sky, TAA, culling)
++//! yaw = 1                # look scales (1 = one to one, 0 = locked)
+ //! pitch = 1
+-//! roll = 0
+-//! recenter = 0         # change the value to recentre
+-//! srgb = on            # off if colours look washed out or too dark
++//! roll = 0               # block look only
++//! recenter = 0           # change the value to recentre
++//! srgb = on              # the headset image's format (off: linear)
++//! colour = on            # draw the picture with the colour controls below
++//!                        # (off: a plain copy at full size)
++//! brightness = 0         # added, -0.5 to 0.5
++//! contrast = 1           # about mid grey
++//! saturation = 1         # 0 grey, 1 as is
++//! gamma = 1              # above 1 darker mid tones
++//! scale = 0.5            # headset image size against the game's picture
+ //! ```
+ //!
+ //! The picture is copied at each present into one of three textures of
+@@ -55,6 +64,16 @@ pub enum Width {
+     Metres(f32),
+ }
+ 
++/// What turns with the head.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum LookMode {
++    Off,
++    /// The game's own camera, through its look input (`larp_hle::mousehook`).
++    Game,
++    /// The per-view block only (`crate::camfind::look_block`).
++    Block,
++}
++
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct Settings {
+     pub on: bool,
+@@ -62,12 +81,18 @@ pub struct Settings {
+     pub distance: f32,
+     pub width: Width,
+     pub height: f32,
+-    pub look: bool,
++    pub look: LookMode,
+     pub yaw: f32,
+     pub pitch: f32,
+     pub roll: f32,
+     pub recenter: String,
+     pub srgb: bool,
++    pub colour: bool,
++    pub brightness: f32,
++    pub contrast: f32,
++    pub saturation: f32,
++    pub gamma: f32,
++    pub scale: f32,
+ }
+ 
+ impl Default for Settings {
+@@ -78,12 +103,18 @@ impl Default for Settings {
+             distance: 2.5,
+             width: Width::Auto,
+             height: 0.0,
+-            look: false,
++            look: LookMode::Off,
+             yaw: 1.0,
+             pitch: 1.0,
+             roll: 0.0,
+             recenter: String::new(),
+             srgb: true,
++            colour: true,
++            brightness: 0.0,
++            contrast: 1.0,
++            saturation: 1.0,
++            gamma: 1.0,
++            scale: 0.5,
+         }
+     }
+ }
+@@ -129,12 +160,28 @@ pub fn parse(text: &str) -> Settings {
+                 }
+             }
+             "height" => s.height = number(v, -10.0, 10.0).unwrap_or(s.height),
+-            "look" => s.look = switch(v).unwrap_or(s.look),
++            "look" => {
++                s.look = match v {
++                    "game" => LookMode::Game,
++                    "block" => LookMode::Block,
++                    _ => match switch(v) {
++                        Some(true) => LookMode::Game,
++                        Some(false) => LookMode::Off,
++                        None => s.look,
++                    },
++                }
++            }
+             "yaw" => s.yaw = number(v, -4.0, 4.0).unwrap_or(s.yaw),
+             "pitch" => s.pitch = number(v, -4.0, 4.0).unwrap_or(s.pitch),
+             "roll" => s.roll = number(v, -4.0, 4.0).unwrap_or(s.roll),
+             "recenter" | "recentre" => s.recenter = value.clone(),
+             "srgb" => s.srgb = switch(v).unwrap_or(s.srgb),
++            "colour" | "color" => s.colour = switch(v).unwrap_or(s.colour),
++            "brightness" => s.brightness = number(v, -0.5, 0.5).unwrap_or(s.brightness),
++            "contrast" => s.contrast = number(v, 0.2, 3.0).unwrap_or(s.contrast),
++            "saturation" => s.saturation = number(v, 0.0, 3.0).unwrap_or(s.saturation),
++            "gamma" => s.gamma = number(v, 0.3, 3.0).unwrap_or(s.gamma),
++            "scale" => s.scale = number(v, 0.25, 1.0).unwrap_or(s.scale),
+             _ => {}
+         }
+     }
+@@ -252,17 +299,98 @@ pub struct Look {
+     pub position: [f32; 3],
+ }
+ 
+-static LOOK_ON: AtomicBool = AtomicBool::new(false);
++/// 0 off, 1 game, 2 block ([`LookMode`]).
++static LOOK_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++/// Bumped when the turn is re-based (recentre, pause, mode change): the
++/// game's look cameras then start again from the current turn.
++static LOOK_GEN: AtomicU64 = AtomicU64::new(0);
++/// Per look camera of the game: (its block, generation, the turn given).
++static GAME_GIVEN: Mutex<Vec<(usize, u64, [f32; 2])>> = Mutex::new(Vec::new());
++static GAME_TURNED: AtomicU64 = AtomicU64::new(0);
+ static LOOK_LIVE: Mutex<Option<Look>> = Mutex::new(None);
+ static LOOK_TICK: Mutex<Option<(Look, M3)>> = Mutex::new(None);
+ static LOOK_USED: Mutex<Option<Look>> = Mutex::new(None);
+ static XSCALE: AtomicU32 = AtomicU32::new(0x3FA8_0000); // 1.3125
+ static LOOKED: AtomicU64 = AtomicU64::new(0);
+ 
+-/// Whether head look is on (draws then look at per-view blocks).
++fn set_look_mode(mode: LookMode) {
++    let m = match mode {
++        LookMode::Off => 0,
++        LookMode::Game => 1,
++        LookMode::Block => 2,
++    };
++    if LOOK_MODE.swap(m, Ordering::Relaxed) != m {
++        LOOK_GEN.fetch_add(1, Ordering::Relaxed);
++    }
++}
++
++/// Whether block head look is on (draws then look at per-view blocks).
+ #[inline]
+ pub(crate) fn look_on() -> bool {
+-    LOOK_ON.load(Ordering::Relaxed)
++    LOOK_MODE.load(Ordering::Relaxed) == 2
++}
++
++/// Whether any head look is on.
++fn any_look() -> bool {
++    LOOK_MODE.load(Ordering::Relaxed) != 0
++}
++
++/// Whether `LARP_VR_FILE` is set (the game's look hook is then placed).
++pub fn configured() -> bool {
++    settings_file().is_some()
++}
++
++pub fn wrap(mut a: f32) -> f32 {
++    while a > std::f32::consts::PI {
++        a -= 2.0 * std::f32::consts::PI;
++    }
++    while a < -std::f32::consts::PI {
++        a += 2.0 * std::f32::consts::PI;
++    }
++    a
++}
++
++/// The head turn since the last call for the game's look camera `block`
++/// (heading, pitch in radians, left and up positive), for
++/// `larp_hle::mousehook` to add to the camera's look deltas. `None` while
++/// game head look is off or the head is not tracked; a camera seen for the
++/// first time, or after a re-base, gets (0, 0).
++pub fn take_game_turn(block: usize) -> Option<(f32, f32)> {
++    if LOOK_MODE.load(Ordering::Relaxed) != 1 {
++        return None;
++    }
++    let live = (*LOOK_LIVE.lock().unwrap_or_else(|e| e.into_inner()))?;
++    let delta = given_delta(block, LOOK_GEN.load(Ordering::Relaxed), [live.turn[0], live.turn[1]]);
++    *LOOK_USED.lock().unwrap_or_else(|e| e.into_inner()) = Some(live);
++    if GAME_TURNED.fetch_add(1, Ordering::Relaxed) == 0 {
++        tracing::warn!("VR EXPERIMENT: head look: the game's look camera {block:#x} takes the head's turn");
++    }
++    Some(delta)
++}
++
++/// The turn since what camera `block` was last given (and records `now`
++/// as given): (0, 0) for a camera new or given in another generation.
++fn given_delta(block: usize, generation: u64, now: [f32; 2]) -> (f32, f32) {
++    let mut given = GAME_GIVEN.lock().unwrap_or_else(|e| e.into_inner());
++    match given.iter_mut().find(|e| e.0 == block) {
++        Some(e) if e.1 == generation => {
++            let d = (wrap(now[0] - e.2[0]), now[1] - e.2[1]);
++            e.2 = now;
++            d
++        }
++        Some(e) => {
++            e.1 = generation;
++            e.2 = now;
++            (0.0, 0.0)
++        }
++        None => {
++            if given.len() >= 16 {
++                given.clear();
++            }
++            given.push((block, generation, now));
++            (0.0, 0.0)
++        }
++    }
+ }
+ 
+ /// Once per game tick (`crate::camfind::set_camera`): the turn the blocks
+@@ -400,7 +528,7 @@ pub(crate) fn record_copy(device: &ID3D12Device, list: &ID3D12GraphicsCommandLis
+         list.CopyResource(target, source);
+         list.ResourceBarrier(&[crate::host::transition(target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]);
+     }
+-    let look = if look_on() { *LOOK_USED.lock().unwrap_or_else(|e| e.into_inner()) } else { None };
++    let look = if any_look() { *LOOK_USED.lock().unwrap_or_else(|e| e.into_inner()) } else { None };
+     slots.pending = Some((i, look));
+ }
+ 
+@@ -467,8 +595,176 @@ pub fn swapchain_formats(format: DXGI_FORMAT, srgb: bool) -> Vec<DXGI_FORMAT> {
+ struct Chain {
+     images: Vec<ID3D12Resource>,
+     size: (u32, u32),
+-    source_format: DXGI_FORMAT,
+-    srgb: bool,
++    format: DXGI_FORMAT,
++    /// What the chain was made for: the picture's size and format, the
++    /// colour setting, and whether it is drawn into (then its size is the
++    /// picture's times `scale`).
++    made_for: ((u32, u32), DXGI_FORMAT, bool, bool, u32),
++    /// Render target views of the images, when drawn into.
++    rtvs: Option<(ID3D12DescriptorHeap, usize, u32)>,
++}
++
++const COLOUR_SOURCE: &str = r#"
++Texture2D<float4> picture : register(t0);
++SamplerState smooth : register(s0);
++cbuffer Params : register(b0) {
++    float brightness;
++    float contrast;
++    float saturation;
++    float gamma;
++    uint linear_out;
++};
++struct Corner {
++    float4 at : SV_Position;
++    float2 uv : TEXCOORD0;
++};
++Corner corner(uint i : SV_VertexID) {
++    Corner c;
++    c.uv = float2(float(i & 1), float(i >> 1)) * 2.0;
++    c.at = float4(c.uv.x * 2.0 - 1.0, 1.0 - c.uv.y * 2.0, 0.0, 1.0);
++    return c;
++}
++float4 texel(Corner c) : SV_Target {
++    float3 v = picture.SampleLevel(smooth, c.uv, 0).rgb;
++    v = (v - 0.5) * contrast + 0.5 + brightness;
++    float l = dot(v, float3(0.2126, 0.7152, 0.0722));
++    v = lerp(float3(l, l, l), v, saturation);
++    v = pow(saturate(v), gamma);
++    if (linear_out != 0) {
++        v = v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
++    }
++    return float4(v, 1.0);
++}
++"#;
++
++/// The colour pass: draws the picture into the headset image with the
++/// brightness, contrast, saturation and gamma of the settings.
++struct Colour {
++    root: ID3D12RootSignature,
++    views: ID3D12DescriptorHeap,
++    step: u32,
++    pipelines: Vec<(DXGI_FORMAT, ID3D12PipelineState)>,
++}
++
++impl Colour {
++    fn new(device: &ID3D12Device) -> windows::core::Result<Colour> {
++        let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
++        let range = D3D12_DESCRIPTOR_RANGE {
++            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
++            NumDescriptors: 1,
++            BaseShaderRegister: 0,
++            RegisterSpace: 0,
++            OffsetInDescriptorsFromTableStart: D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
++        };
++        let params = [
++            D3D12_ROOT_PARAMETER {
++                ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
++                Anonymous: D3D12_ROOT_PARAMETER_0 {
++                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &range },
++                },
++                ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
++            },
++            D3D12_ROOT_PARAMETER {
++                ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
++                Anonymous: D3D12_ROOT_PARAMETER_0 {
++                    Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 0, RegisterSpace: 0, Num32BitValues: 5 },
++                },
++                ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
++            },
++        ];
++        let sampler = D3D12_STATIC_SAMPLER_DESC {
++            Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR,
++            AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
++            AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
++            AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
++            ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
++            MaxLOD: f32::MAX,
++            ShaderRegister: 0,
++            RegisterSpace: 0,
++            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
++            ..Default::default()
++        };
++        let desc = D3D12_ROOT_SIGNATURE_DESC {
++            NumParameters: params.len() as u32,
++            pParameters: params.as_ptr(),
++            NumStaticSamplers: 1,
++            pStaticSamplers: &sampler,
++            Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
++        };
++        // SAFETY: the description points at live data; the blob's bytes are
++        // used before it is dropped; plain creation.
++        unsafe {
++            let mut blob: Option<windows::Win32::Graphics::Direct3D::ID3DBlob> = None;
++            D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)?;
++            let blob = blob.ok_or_else(windows::core::Error::empty)?;
++            let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
++            let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes)?;
++            let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
++                Type: kind,
++                NumDescriptors: 8,
++                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
++                NodeMask: 0,
++            })?;
++            Ok(Colour { root, views, step: device.GetDescriptorHandleIncrementSize(kind), pipelines: Vec::new() })
++        }
++    }
++
++    fn pipeline(&mut self, device: &ID3D12Device, format: DXGI_FORMAT) -> windows::core::Result<ID3D12PipelineState> {
++        if let Some((_, p)) = self.pipelines.iter().find(|(f, _)| *f == format) {
++            return Ok(p.clone());
++        }
++        use windows::core::s;
++        let vs = crate::host::compile(COLOUR_SOURCE, s!("corner"), s!("vs_5_1"))?;
++        let ps = crate::host::compile(COLOUR_SOURCE, s!("texel"), s!("ps_5_1"))?;
++        let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
++        let mut blending = D3D12_BLEND_DESC::default();
++        blending.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
++        let mut targets = [DXGI_FORMAT_UNKNOWN; 8];
++        targets[0] = format;
++        // SAFETY: the description points at live data through the call.
++        let pipeline: ID3D12PipelineState = unsafe {
++            let desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
++                pRootSignature: std::mem::transmute_copy(&self.root),
++                VS: code(&vs[..]),
++                PS: code(&ps[..]),
++                BlendState: blending,
++                SampleMask: u32::MAX,
++                RasterizerState: D3D12_RASTERIZER_DESC {
++                    FillMode: D3D12_FILL_MODE_SOLID,
++                    CullMode: D3D12_CULL_MODE_NONE,
++                    DepthClipEnable: true.into(),
++                    ..Default::default()
++                },
++                PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
++                NumRenderTargets: 1,
++                RTVFormats: targets,
++                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                ..Default::default()
++            };
++            device.CreateGraphicsPipelineState(&desc)?
++        };
++        self.pipelines.push((format, pipeline.clone()));
++        Ok(pipeline)
++    }
++}
++
++/// The format a picture of `format` is read in by the colour pass: its
++/// plain (not sRGB-decoding) form, so the shader sees the stored values.
++fn read_format(format: DXGI_FORMAT) -> DXGI_FORMAT {
++    match format {
++        DXGI_FORMAT_R8G8B8A8_UNORM_SRGB | DXGI_FORMAT_R8G8B8A8_TYPELESS => DXGI_FORMAT_R8G8B8A8_UNORM,
++        DXGI_FORMAT_B8G8R8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8A8_TYPELESS => DXGI_FORMAT_B8G8R8A8_UNORM,
++        DXGI_FORMAT_B8G8R8X8_UNORM_SRGB | DXGI_FORMAT_B8G8R8X8_TYPELESS => DXGI_FORMAT_B8G8R8X8_UNORM,
++        DXGI_FORMAT_R10G10B10A2_TYPELESS => DXGI_FORMAT_R10G10B10A2_UNORM,
++        DXGI_FORMAT_R16G16B16A16_TYPELESS => DXGI_FORMAT_R16G16B16A16_FLOAT,
++        other => other,
++    }
++}
++
++/// The headset image's size for a picture of `size` drawn at `scale`.
++pub fn scaled_size(size: (u32, u32), scale: f32) -> (u32, u32) {
++    let s = scale.clamp(0.25, 1.0);
++    (((size.0 as f32 * s).round() as u32).max(16), ((size.1 as f32 * s).round() as u32).max(16))
+ }
+ 
+ struct Session {
+@@ -478,6 +774,9 @@ struct Session {
+     lists: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, u64)>,
+     next_list: usize,
+     chain: Option<Chain>,
++    /// The colour pass, once made (`Err`: it could not be; copies then).
++    colour: Option<Result<Colour, ()>>,
++    device: ID3D12Device,
+     running: bool,
+     centre: Option<(f32, [f32; 3])>,
+     recenter: String,
+@@ -520,7 +819,9 @@ fn run() {
+             }
+             settings = next;
+             read_at = Instant::now();
+-            LOOK_ON.store(settings.on && settings.look && session.as_ref().is_some_and(|s| s.running), Ordering::Relaxed);
++            if !(settings.on && session.as_ref().is_some_and(|s| s.running)) {
++                set_look_mode(LookMode::Off);
++            }
+         }
+         if !settings.on {
+             if session.take().is_some() {
+@@ -565,7 +866,8 @@ fn run() {
+ 
+ fn close(why: &str) {
+     COPY_WANTED.store(false, Ordering::Relaxed);
+-    LOOK_ON.store(false, Ordering::Relaxed);
++    set_look_mode(LookMode::Off);
++    LOOK_GEN.fetch_add(1, Ordering::Relaxed);
+     *LOOK_LIVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+     *LOOK_TICK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+     // SAFETY: the bridge's own clean-up (the GPU copies were waited for).
+@@ -633,6 +935,8 @@ fn open(settings: &Settings) -> Result<Session, String> {
+         lists,
+         next_list: 0,
+         chain: None,
++        colour: None,
++        device: device.clone(),
+         running: false,
+         centre: None,
+         recenter: settings.recenter.clone(),
+@@ -644,9 +948,17 @@ fn open(settings: &Settings) -> Result<Session, String> {
+     })
+ }
+ 
+-/// Makes the swapchain again if the picture or the colour setting changed.
+-fn ensure_chain(s: &mut Session, latest: &Latest, srgb: bool) -> Result<(), String> {
+-    if s.chain.as_ref().is_some_and(|c| c.size == latest.size && c.source_format == latest.format && c.srgb == srgb) {
++/// Makes the swapchain again if the picture or the colour settings changed.
++fn ensure_chain(s: &mut Session, latest: &Latest, settings: &Settings) -> Result<(), String> {
++    if settings.colour && s.colour.is_none() {
++        s.colour = Some(Colour::new(&s.device).map_err(|e| {
++            tracing::warn!("VR EXPERIMENT: headset colour pass not made ({e}); plain copies instead");
++        }));
++    }
++    let draw = settings.colour && matches!(s.colour, Some(Ok(_)));
++    let scale_key = if draw { (settings.scale * 1000.0) as u32 } else { 1000 };
++    let made_for = (latest.size, latest.format, settings.srgb, draw, scale_key);
++    if s.chain.as_ref().is_some_and(|c| c.made_for == made_for) {
+         return Ok(());
+     }
+     s.chain = None;
+@@ -656,13 +968,23 @@ fn ensure_chain(s: &mut Session, latest: &Latest, srgb: bool) -> Result<(), Stri
+     // SAFETY: our buffer and its length.
+     let n = unsafe { xrb_formats(offered.as_mut_ptr(), offered.len() as i32) }.max(0) as usize;
+     let offered = &offered[..n];
+-    let want = swapchain_formats(latest.format, srgb);
+-    let Some(format) = want.iter().find(|f| offered.contains(&i64::from(f.0))) else {
++    // Drawn: any 8-bit colour format; copied: one the picture copies into.
++    let want = if draw {
++        if settings.srgb {
++            vec![DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM]
++        } else {
++            vec![DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB]
++        }
++    } else {
++        swapchain_formats(latest.format, settings.srgb)
++    };
++    let Some(format) = want.iter().copied().find(|f| offered.contains(&i64::from(f.0))) else {
+         return Err(format!("the runtime offers no swapchain format for picture format {} (it offers {offered:?})", latest.format.0));
+     };
++    let size = if draw { scaled_size(latest.size, settings.scale) } else { latest.size };
+     let mut raw = [std::ptr::null_mut(); 8];
+     // SAFETY: our buffer and its length.
+-    let got = unsafe { xrb_swapchain(i64::from(format.0), latest.size.0, latest.size.1, raw.as_mut_ptr(), raw.len() as i32) };
++    let got = unsafe { xrb_swapchain(i64::from(format.0), size.0, size.1, raw.as_mut_ptr(), raw.len() as i32) };
+     if got <= 0 {
+         return Err(error());
+     }
+@@ -671,15 +993,46 @@ fn ensure_chain(s: &mut Session, latest: &Latest, srgb: bool) -> Result<(), Stri
+         // SAFETY: the runtime's live textures, borrowed; `clone` holds them.
+         .filter_map(|p| unsafe { ID3D12Resource::from_raw_borrowed(p) }.cloned())
+         .collect::<Vec<_>>();
++    let rtvs = if draw {
++        let kind = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
++        // SAFETY: plain creation; views of the live images into our heap.
++        unsafe {
++            let heap: ID3D12DescriptorHeap = s
++                .device
++                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
++                    Type: kind,
++                    NumDescriptors: images.len() as u32,
++                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
++                    NodeMask: 0,
++                })
++                .map_err(|e| format!("no target view heap: {e}"))?;
++            let start = heap.GetCPUDescriptorHandleForHeapStart().ptr;
++            let step = s.device.GetDescriptorHandleIncrementSize(kind);
++            for (i, image) in images.iter().enumerate() {
++                let view = D3D12_RENDER_TARGET_VIEW_DESC {
++                    Format: format,
++                    ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D,
++                    Anonymous: D3D12_RENDER_TARGET_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_RTV { MipSlice: 0, PlaneSlice: 0 } },
++                };
++                s.device.CreateRenderTargetView(image, Some(&view), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start + i * step as usize });
++            }
++            Some((heap, start, step))
++        }
++    } else {
++        None
++    };
+     tracing::warn!(
+-        "VR EXPERIMENT: headset swapchain {}x{}, format {} ({} images) for picture format {}",
+-        latest.size.0,
+-        latest.size.1,
++        "VR EXPERIMENT: headset swapchain {}x{}, format {} ({} images, {}) for picture {}x{} format {}",
++        size.0,
++        size.1,
+         format.0,
+         images.len(),
++        if draw { "colour pass" } else { "plain copy" },
++        latest.size.0,
++        latest.size.1,
+         latest.format.0
+     );
+-    s.chain = Some(Chain { images, size: latest.size, source_format: latest.format, srgb });
++    s.chain = Some(Chain { images, size, format, made_for, rtvs });
+     Ok(())
+ }
+ 
+@@ -707,13 +1060,17 @@ fn frame(s: &mut Session, settings: &Settings) -> Result<(), String> {
+     if changed != 0 || settings.recenter != s.recenter {
+         s.centre = None;
+         s.recenter = settings.recenter.clone();
++        LOOK_GEN.fetch_add(1, Ordering::Relaxed);
+     }
+     if !s.running {
+-        LOOK_ON.store(false, Ordering::Relaxed);
++        set_look_mode(LookMode::Off);
++        if LOOK_LIVE.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
++            LOOK_GEN.fetch_add(1, Ordering::Relaxed);
++        }
+         std::thread::sleep(Duration::from_millis(50));
+         return Ok(());
+     }
+-    LOOK_ON.store(settings.look, Ordering::Relaxed);
++    set_look_mode(settings.look);
+     let (mut time, mut render, mut valid) = (0i64, 0i32, 0i32);
+     let mut pose = [0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+     // SAFETY: out-pointers into our locals.
+@@ -731,7 +1088,8 @@ fn frame(s: &mut Session, settings: &Settings) -> Result<(), String> {
+     if valid != 0
+         && let Some((centre, _)) = s.centre
+     {
+-        let turn = if settings.look { relative_turn(q, centre, [settings.yaw, settings.pitch, settings.roll]) } else { [0.0; 3] };
++        let roll = if settings.look == LookMode::Block { settings.roll } else { 0.0 };
++        let turn = if settings.look != LookMode::Off { relative_turn(q, centre, [settings.yaw, settings.pitch, roll]) } else { [0.0; 3] };
+         *LOOK_LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Look { turn, position });
+     }
+     let latest = LATEST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.0.clone());
+@@ -743,7 +1101,7 @@ fn frame(s: &mut Session, settings: &Settings) -> Result<(), String> {
+         && let Some(latest) = latest.as_ref()
+         && let Some((centre_yaw, centre_pos)) = s.centre
+     {
+-        ensure_chain(s, latest, settings.srgb)?;
++        ensure_chain(s, latest, settings)?;
+         let width = screen_width(settings, f32::from_bits(XSCALE.load(Ordering::Relaxed)));
+         size = [width, width * latest.size.1 as f32 / latest.size.0.max(1) as f32];
+         let ahead = [0.0, settings.height, -settings.distance];
+@@ -759,7 +1117,7 @@ fn frame(s: &mut Session, settings: &Settings) -> Result<(), String> {
+                 None => place(quat_from(centre_yaw, 0.0, 0.0), centre_pos),
+             },
+         };
+-        show = copy_to_chain(s, latest)?;
++        show = copy_to_chain(s, latest, settings)?;
+         if latest.frame == s.last_frame {
+             s.repeats += 1;
+         }
+@@ -780,13 +1138,14 @@ fn frame(s: &mut Session, settings: &Settings) -> Result<(), String> {
+         let turn = live.map(|l| l.turn).unwrap_or_default();
+         tracing::warn!(
+             "VR EXPERIMENT: headset: {} frames shown ({} repeated a game frame), {} skipped, {} game pictures copied; \
+-             look {} ({} blocks turned), turn yaw {:.1} pitch {:.1} roll {:.1} deg, screen {:?} {:.2}x{:.2} m",
++             look {:?} ({} blocks turned, {} game camera turns), turn yaw {:.1} pitch {:.1} roll {:.1} deg, screen {:?} {:.2}x{:.2} m",
+             s.shown,
+             s.repeats,
+             s.skipped,
+             COPIED.load(Ordering::Relaxed),
+-            if look_on() { "on" } else { "off" },
++            settings.look,
+             LOOKED.load(Ordering::Relaxed),
++            GAME_TURNED.load(Ordering::Relaxed),
+             turn[0].to_degrees(),
+             turn[1].to_degrees(),
+             turn[2].to_degrees(),
+@@ -802,9 +1161,89 @@ fn frame(s: &mut Session, settings: &Settings) -> Result<(), String> {
+     Ok(())
+ }
+ 
+-/// Copies the newest picture into the next swapchain image, on our queue,
+-/// behind the game's graphics fence.
+-fn copy_to_chain(s: &mut Session, latest: &Latest) -> Result<bool, String> {
++/// Records the colour pass: `source` (common state, `source_format`) drawn
++/// over all of the target `target` of `size`, with `tone` (brightness,
++/// contrast, saturation, gamma); `srgb_target` when the target encodes
++/// sRGB itself. Uses descriptor `slot` of the pass's heap.
++///
++/// # Safety
++/// An open list; live resources; the slot not in use by work in flight.
++#[allow(clippy::too_many_arguments)]
++unsafe fn record_colour(
++    device: &ID3D12Device,
++    list: &ID3D12GraphicsCommandList,
++    colour: &Colour,
++    pipeline: &ID3D12PipelineState,
++    slot: usize,
++    source: &ID3D12Resource,
++    source_format: DXGI_FORMAT,
++    target: D3D12_CPU_DESCRIPTOR_HANDLE,
++    size: (u32, u32),
++    tone: [f32; 4],
++    srgb_target: bool,
++) {
++    // SAFETY: the caller's promise.
++    unsafe {
++        let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
++            Format: read_format(source_format),
++            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
++            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
++            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
++                Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
++            },
++        };
++        let cpu = D3D12_CPU_DESCRIPTOR_HANDLE {
++            ptr: colour.views.GetCPUDescriptorHandleForHeapStart().ptr + slot * colour.step as usize,
++        };
++        let gpu = D3D12_GPU_DESCRIPTOR_HANDLE {
++            ptr: colour.views.GetGPUDescriptorHandleForHeapStart().ptr + (slot as u64) * u64::from(colour.step),
++        };
++        device.CreateShaderResourceView(source, Some(&view), cpu);
++        list.ResourceBarrier(&[crate::host::transition(
++            source,
++            D3D12_RESOURCE_STATE_COMMON,
++            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
++        )]);
++        list.SetDescriptorHeaps(&[Some(colour.views.clone())]);
++        list.SetGraphicsRootSignature(&colour.root);
++        list.SetPipelineState(pipeline);
++        list.SetGraphicsRootDescriptorTable(0, gpu);
++        let constants = [
++            tone[0].to_bits(),
++            tone[1].to_bits(),
++            tone[2].to_bits(),
++            tone[3].to_bits(),
++            u32::from(srgb_target),
++        ];
++        list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
++        list.OMSetRenderTargets(1, Some(&target), false, None);
++        list.RSSetViewports(&[D3D12_VIEWPORT {
++            TopLeftX: 0.0,
++            TopLeftY: 0.0,
++            Width: size.0 as f32,
++            Height: size.1 as f32,
++            MinDepth: 0.0,
++            MaxDepth: 1.0,
++        }]);
++        list.RSSetScissorRects(&[windows::Win32::Foundation::RECT {
++            left: 0,
++            top: 0,
++            right: size.0 as i32,
++            bottom: size.1 as i32,
++        }]);
++        list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++        list.DrawInstanced(3, 1, 0, 0);
++        list.ResourceBarrier(&[crate::host::transition(
++            source,
++            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
++            D3D12_RESOURCE_STATE_COMMON,
++        )]);
++    }
++}
++
++/// Draws (or copies) the newest picture into the next swapchain image, on
++/// our queue, behind the game's graphics fence.
++fn copy_to_chain(s: &mut Session, latest: &Latest, settings: &Settings) -> Result<bool, String> {
+     let Some(chain) = s.chain.as_ref() else { return Ok(false) };
+     let mut index = 0u32;
+     // SAFETY: an out-pointer.
+@@ -816,17 +1255,38 @@ fn copy_to_chain(s: &mut Session, latest: &Latest) -> Result<bool, String> {
+         unsafe { xrb_release() };
+         return Ok(false);
+     };
++    let (size, format) = (chain.size, chain.format);
++    let target = chain.rtvs.as_ref().map(|(_, start, step)| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start + index as usize * *step as usize });
+     let slot = s.next_list;
+     s.next_list = (slot + 1) % s.lists.len();
+-    let (allocator, list, used) = &mut s.lists[slot];
+-    wait_fence(&s.fence, *used);
++    wait_fence(&s.fence, s.lists[slot].2);
++    let pipeline = match (target, s.colour.as_mut()) {
++        (Some(_), Some(Ok(colour))) => match colour.pipeline(&s.device, format) {
++            Ok(p) => Some(p),
++            Err(e) => {
++                // SAFETY: the image acquired above.
++                unsafe { xrb_release() };
++                return Err(format!("colour pipeline: {e}"));
++            }
++        },
++        _ => None,
++    };
++    let colour = match s.colour.as_ref() {
++        Some(Ok(c)) => Some(c),
++        _ => None,
++    };
++    let (allocator, list, _) = &s.lists[slot];
+     // SAFETY: an allocator whose last list has run; our list, image (in
+-    // the render target state, as OpenXR hands D3D12 images) and texture.
++    // the render target state, as OpenXR hands D3D12 images), heaps and
++    // texture.
+     let recorded = unsafe {
+-        allocator
+-            .Reset()
+-            .and_then(|()| list.Reset(&*allocator, None))
+-            .map(|()| {
++        allocator.Reset().and_then(|()| list.Reset(allocator, None)).map(|()| match (pipeline.as_ref(), colour, target) {
++            (Some(pipeline), Some(colour), Some(target)) => {
++                let srgb_target = matches!(format, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
++                let tone = [settings.brightness, settings.contrast, settings.saturation, settings.gamma];
++                record_colour(&s.device, list, colour, pipeline, slot, &latest.texture, latest.format, target, size, tone, srgb_target);
++            }
++            _ => {
+                 list.ResourceBarrier(&[
+                     crate::host::transition(&image, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST),
+                     crate::host::transition(&latest.texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
+@@ -836,17 +1296,20 @@ fn copy_to_chain(s: &mut Session, latest: &Latest) -> Result<bool, String> {
+                     crate::host::transition(&image, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET),
+                     crate::host::transition(&latest.texture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON),
+                 ]);
+-            })
+-            .and_then(|()| list.Close())
++            }
++        })
++        .and_then(|()| list.Close())
+     };
+     if let Err(e) = recorded {
+         // SAFETY: the image acquired above.
+         unsafe { xrb_release() };
+         return Err(format!("copy list: {e}"));
+     }
++    // A plain copy needs the image the picture's size.
+     let game_fence = crate::host::host().map(|h| h.vr_graphics_fence());
+     s.fenced += 1;
+-    *used = s.fenced;
++    s.lists[slot].2 = s.fenced;
++    let list = &s.lists[slot].1;
+     // SAFETY: our queue and closed list; the host's fence.
+     let sent = unsafe {
+         if let Some(f) = game_fence.as_ref() {
+@@ -882,7 +1345,12 @@ mod tests {
+     #[test]
+     fn parses_the_settings_file() {
+         let s = parse("vr = on\nscreen = frame # comment\ndistance=3\nwidth = fit\nlook = on\nyaw = 0.5\nrecenter = 2\nsrgb = off\nbogus\n");
+-        assert!(s.on && s.look && !s.srgb);
++        assert!(s.on && s.look == LookMode::Game && !s.srgb);
++        assert_eq!(parse("look = block").look, LookMode::Block);
++        assert_eq!(parse("look = game").look, LookMode::Game);
++        assert_eq!(parse("look = off").look, LookMode::Off);
++        let c = parse("contrast = 1.2\nsaturation = 9\nscale = 0.1\ncolour = off\nbrightness = -0.1");
++        assert!(!c.colour && c.contrast == 1.2 && c.saturation == 3.0 && c.scale == 0.25 && c.brightness == -0.1);
+         assert_eq!(s.screen, Screen::Frame);
+         assert_eq!(s.distance, 3.0);
+         assert_eq!(s.width, Width::Fit);
+@@ -896,6 +1364,23 @@ mod tests {
+         assert!(!Settings::default().on);
+     }
+ 
++    #[test]
++    fn game_cameras_get_the_turn_since_their_last_call() {
++        // A new camera starts at zero; then gets the turn since; another
++        // camera keeps its own account; a new generation re-bases.
++        assert_eq!(given_delta(0x100, 7, [0.1, 0.0]), (0.0, 0.0));
++        let (h, p) = given_delta(0x100, 7, [0.3, -0.1]);
++        assert!(close(h, 0.2) && close(p, -0.1));
++        assert_eq!(given_delta(0x200, 7, [0.3, -0.1]), (0.0, 0.0));
++        let (h, _) = given_delta(0x100, 7, [0.3, -0.1]);
++        assert!(close(h, 0.0));
++        assert_eq!(given_delta(0x100, 8, [1.0, 0.0]), (0.0, 0.0));
++        // Across the back the yaw wraps.
++        given_delta(0x300, 7, [3.1, 0.0]);
++        let (h, _) = given_delta(0x300, 7, [-3.1, 0.0]);
++        assert!(close(h, 2.0 * std::f32::consts::PI - 6.2), "{h}");
++    }
++
+     #[test]
+     fn yaw_pitch_roll_round_trip() {
+         for &(y, p, r) in &[(0.3f32, -0.2f32, 0.1f32), (-2.5, 0.7, -0.4), (0.0, 0.0, 0.0), (3.0, -1.2, 0.0)] {
+@@ -934,6 +1419,141 @@ mod tests {
+         assert!(close(screen_width(&head, 2.0), 1.0));
+     }
+ 
++    /// Runs the colour pass on this PC's graphics card: a 2×2 picture
++    /// cleared to (0.25, 0.5, 0.75) is drawn into a 2×2 target with `tone`;
++    /// the first pixel's bytes. `None` without a D3D12 device.
++    fn colour_pass_on_the_card(target_format: DXGI_FORMAT, tone: [f32; 4]) -> Option<[u8; 4]> {
++        // SAFETY: plain creation and recording on our own objects; the
++        // readback is mapped after the fence says the work has run.
++        unsafe {
++            let mut device: Option<ID3D12Device> = None;
++            windows::Win32::Graphics::Direct3D12::D3D12CreateDevice(
++                None,
++                windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0,
++                &mut device,
++            )
++            .ok()?;
++            let device = device?;
++            let queue: ID3D12CommandQueue =
++                device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).ok()?;
++            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).ok()?;
++            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).ok()?;
++            let texture = |format: DXGI_FORMAT, state: D3D12_RESOURCE_STATES| {
++                let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
++                let desc = D3D12_RESOURCE_DESC {
++                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
++                    Width: 2,
++                    Height: 2,
++                    DepthOrArraySize: 1,
++                    MipLevels: 1,
++                    Format: format,
++                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                    Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
++                    ..Default::default()
++                };
++                let mut t: Option<ID3D12Resource> = None;
++                device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut t).ok()?;
++                t
++            };
++            let source = texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET)?;
++            let target = texture(target_format, D3D12_RESOURCE_STATE_RENDER_TARGET)?;
++            let rtvs: ID3D12DescriptorHeap = device
++                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: 2, ..Default::default() })
++                .ok()?;
++            let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
++            let rtv0 = rtvs.GetCPUDescriptorHandleForHeapStart();
++            let rtv1 = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: rtv0.ptr + step };
++            device.CreateRenderTargetView(&source, None, rtv0);
++            device.CreateRenderTargetView(&target, None, rtv1);
++            list.ClearRenderTargetView(rtv0, &[0.25, 0.5, 0.75, 1.0], None);
++            list.ResourceBarrier(&[crate::host::transition(&source, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON)]);
++            let mut colour = Colour::new(&device).ok()?;
++            let pipeline = colour.pipeline(&device, target_format).expect("the colour pipeline");
++            let srgb = target_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
++            record_colour(&device, &list, &colour, &pipeline, 0, &source, DXGI_FORMAT_R8G8B8A8_UNORM, rtv1, (2, 2), tone, srgb);
++            // Read the target back (rows 256 bytes apart).
++            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
++            let desc = D3D12_RESOURCE_DESC {
++                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
++                Width: 512,
++                Height: 1,
++                DepthOrArraySize: 1,
++                MipLevels: 1,
++                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
++                ..Default::default()
++            };
++            let mut buffer: Option<ID3D12Resource> = None;
++            device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer).ok()?;
++            let buffer = buffer?;
++            list.ResourceBarrier(&[crate::host::transition(&target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
++            let to = D3D12_TEXTURE_COPY_LOCATION {
++                pResource: std::mem::transmute_copy(&buffer),
++                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
++                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
++                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
++                        Offset: 0,
++                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: target_format, Width: 2, Height: 2, Depth: 1, RowPitch: 256 },
++                    },
++                },
++            };
++            let from = D3D12_TEXTURE_COPY_LOCATION {
++                pResource: std::mem::transmute_copy(&target),
++                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
++            };
++            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
++            list.Close().ok()?;
++            queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>().ok()?)]);
++            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
++            queue.Signal(&fence, 1).ok()?;
++            wait_fence(&fence, 1);
++            assert!(device.GetDeviceRemovedReason().is_ok(), "the card was lost");
++            let mut data = std::ptr::null_mut();
++            buffer.Map(0, None, Some(&mut data)).ok()?;
++            let px = std::slice::from_raw_parts(data.cast::<u8>(), 4);
++            let out = [px[0], px[1], px[2], px[3]];
++            buffer.Unmap(0, None);
++            Some(out)
++        }
++    }
++
++    fn near(a: [u8; 4], b: [u8; 3]) -> bool {
++        (0..3).all(|i| (i32::from(a[i]) - i32::from(b[i])).abs() <= 2)
++    }
++
++    #[test]
++    fn the_colour_pass_keeps_the_picture_at_its_defaults() {
++        // 0.25, 0.5, 0.75 stored as 64, 128, 191: an sRGB target stores the
++        // same bytes (decoded by the shader, encoded by the target), and so
++        // does a plain one.
++        let Some(px) = colour_pass_on_the_card(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, [0.0, 1.0, 1.0, 1.0]) else { return };
++        eprintln!("colour pass ran on the card: {px:?}");
++        assert!(near(px, [64, 128, 191]), "{px:?}");
++        let px = colour_pass_on_the_card(DXGI_FORMAT_R8G8B8A8_UNORM, [0.0, 1.0, 1.0, 1.0]).expect("as above");
++        assert!(near(px, [64, 128, 191]), "{px:?}");
++    }
++
++    #[test]
++    fn the_colour_pass_applies_its_controls() {
++        // No saturation: the luma 0.4652 everywhere (119).
++        let Some(px) = colour_pass_on_the_card(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, [0.0, 1.0, 0.0, 1.0]) else { return };
++        assert!(near(px, [119, 119, 119]), "{px:?}");
++        // Contrast 2 about mid grey: 0, 0.5, 1.0.
++        let px = colour_pass_on_the_card(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, [0.0, 2.0, 1.0, 1.0]).expect("as above");
++        assert!(near(px, [0, 128, 255]), "{px:?}");
++        // Brightness -0.25: 0, 0.25, 0.5.
++        let px = colour_pass_on_the_card(DXGI_FORMAT_R8G8B8A8_UNORM, [-0.25, 1.0, 1.0, 1.0]).expect("as above");
++        assert!(near(px, [0, 64, 128]), "{px:?}");
++    }
++
++    #[test]
++    fn scaled_sizes_keep_a_floor() {
++        assert_eq!(scaled_size((3840, 2160), 0.5), (1920, 1080));
++        assert_eq!(scaled_size((3840, 2160), 0.1), (960, 540));
++        assert_eq!(scaled_size((20, 20), 0.25), (16, 16));
++    }
++
+     #[test]
+     fn picks_gamma_formats_first_when_asked() {
+         assert_eq!(swapchain_formats(DXGI_FORMAT_R8G8B8A8_UNORM, true)[0], DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+diff --git a/crates/larp-hle/src/mousehook.rs b/crates/larp-hle/src/mousehook.rs
+index 58f2ce3..5551eca 100644
+--- a/crates/larp-hle/src/mousehook.rs
++++ b/crates/larp-hle/src/mousehook.rs
+@@ -124,7 +124,39 @@ fn bytes(base: usize, rva: usize, n: usize) -> Vec<u8> {
+ 
+ /// Whether the direct 1:1 mouse camera hook is installed (`LARP_MOUSE_CAMERA=direct`).
+ pub fn active() -> bool {
+-    BASE.load(Ordering::Acquire) != 0
++    mouse_on()
++}
++
++/// The hook is in and is the mouse's (it may be in for the headset's head
++/// look alone: LOCAL VR EXPERIMENT, `larp_gpu::vr`).
++fn mouse_on() -> bool {
++    BASE.load(Ordering::Acquire) != 0 && *WANTED
++}
++
++/// LOCAL VR EXPERIMENT: adds the headset's turn since the last call
++/// (`larp_gpu::vr::take_game_turn`) to the look block's deltas, as the
++/// mouse does, so the game turns its own camera (sky, culling and history
++/// all follow).
++fn head_look(block: u64) {
++    let Some((dh, dp)) = larp_gpu::vr::take_game_turn(block as usize) else { return };
++    if dh == 0.0 && dp == 0.0 {
++        return;
++    }
++    let base = BASE.load(Ordering::Relaxed);
++    // SAFETY: `block` is the live `LookInputBlock` whose callee just filled
++    // `+0x00..+0x38`; `base + ENGINE_TIME_MS` lies inside mapped `.data`.
++    unsafe {
++        let heading_ptr = (block as *mut u8).cast::<f32>();
++        let pitch_ptr = (block as *mut u8).add(0x04).cast::<f32>();
++        let cur_h = heading_ptr.read_unaligned();
++        let cur_p = pitch_ptr.read_unaligned();
++        heading_ptr.write_unaligned(if cur_h.is_finite() { cur_h + dh } else { dh });
++        pitch_ptr.write_unaligned(if cur_p.is_finite() { cur_p + dp } else { dp });
++        let now_ms = ((base + ENGINE_TIME_MS) as *const u32).read_unaligned();
++        (block as *mut u8).add(0x8c).cast::<f32>().write_unaligned(1.0);
++        (block as *mut u8).add(0x90).cast::<u32>().write_unaligned(now_ms);
++        (block as *mut u8).add(0x94).write(1);
++    }
+ }
+ 
+ /// Refreshes the cached radial-wheel state from the 8 ms input poll thread.
+@@ -146,7 +178,7 @@ fn cached_radial_wheel_active() -> bool {
+ 
+ /// Raw mouse motion (counts), from `WM_INPUT` while the mouse is captured.
+ pub fn add_motion(dx: i32, dy: i32) {
+-    if BASE.load(Ordering::Relaxed) != 0 {
++    if mouse_on() {
+         CAM_DX.fetch_add(dx, Ordering::Relaxed);
+         CAM_DY.fetch_add(dy, Ordering::Relaxed);
+     }
+@@ -162,7 +194,7 @@ pub fn clear_motion() {
+ /// title asked for the camera lately, and no weapon / radio wheel is open.
+ /// Otherwise the mouse goes to the right stick.
+ pub fn camera_live() -> bool {
+-    if BASE.load(Ordering::Relaxed) == 0 || mouse::right_stick_mouse_active() {
++    if !mouse_on() || mouse::right_stick_mouse_active() {
+         return false;
+     }
+     let last = LAST_LOOK_US.load(Ordering::Relaxed);
+@@ -204,6 +236,10 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
+     };
+     // SAFETY: `after_code`'s return-address slot on the stack.
+     unsafe { *slot = ret };
++    let _ = std::panic::catch_unwind(|| head_look(block));
++    if !*WANTED {
++        return;
++    }
+ 
+     if !mouse::mouse_captured() {
+         clear_motion();
+@@ -338,7 +374,7 @@ pub fn is_radial_wheel_active() -> bool {
+ /// # Safety
+ /// `base` is the mapped title image and no title thread runs yet.
+ pub unsafe fn install(base: usize) {
+-    if !*WANTED {
++    if !*WANTED && !larp_gpu::vr::configured() {
+         return;
+     }
+     let found = bytes(base, LOOK_PULL, LOOK_PULL_PROLOGUE.len());
+@@ -361,6 +397,8 @@ pub unsafe fn install(base: usize) {
+     // SAFETY: the caller's promise; `hook_entry` checks the 8-byte prologue again.
+     match unsafe { callhook::hook_entry(base + LOOK_PULL, &LOOK_PULL_PROLOGUE, look_entered) } {
+         Ok(()) => tracing::info!(
++            mouse = *WANTED,
++            vr_head_look = larp_gpu::vr::configured(),
+             at = format_args!("{:#x}", PREFERRED + LOOK_PULL),
+             radians_per_count = *CAMERA_SENS,
+             "mouse camera: direct 1:1 camera hook installed (LARP_MOUSE_CAMERA=direct)"
+-- 
+2.56.0.windows.1
+

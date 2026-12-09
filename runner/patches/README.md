@@ -1,6 +1,6 @@
 # Runner eye-offset experiment patches
 
-Ten patches for the GPL-3.0 LarpCity runner ([larpcity/larp](https://github.com/larpcity/larp)) at commit `00af3db`. That is the commit of the LarpCity v1.2.4 Windows NVIDIA release. The patches add the local VR experiment `LARP_EYE_OFFSET_M` / `LARP_EYE_OFFSET_FILE`, which moves the game's viewport camera sideways and logs what it finds. They are a research tool and are not meant for upstream.
+Eleven patches for the GPL-3.0 LarpCity runner ([larpcity/larp](https://github.com/larpcity/larp)) at commit `00af3db`. That is the commit of the LarpCity v1.2.4 Windows NVIDIA release. The patches add the local VR experiment `LARP_EYE_OFFSET_M` / `LARP_EYE_OFFSET_FILE`, which moves the game's viewport camera sideways and logs what it finds. They are a research tool and are not meant for upstream.
 
 ```powershell
 git clone https://github.com/larpcity/larp.git larp-runner-src
@@ -24,7 +24,10 @@ The pinned toolchain is Rust 1.98.1, and a build takes about a minute. The patch
 | 0008 | The finder searches for the camera position and dumps the blocks it hits |
 | 0009 | **Live GPU eye shift** (`LARP_EYE_GPU_FILE`, `<metres> m`) on the per-view block: gives real parallax. Tested branch: `vr/camera-writer-offset` at `aae7918` |
 | 0010 | **Game picture in the headset** (`LARP_VR_FILE`, read live): `crates/larp-gpu/src/vr.rs` and the OpenXR bridge `crates/larp-gpu/xr/xrbridge.c` (needs `openxr_loader.dll` beside `larp.exe`). Shows the game as a quad layer; head look by turning the per-view block is included but glitches, so leave `look = off`. Tested branch: `vr/phase4-headset` at `15480e5` |
+| 0011 | **Head look through the game's own camera** (`look = game`): the head's turn goes into the game's look input (`larp_hle::mousehook`, the hook is placed whenever `LARP_VR_FILE` is set). Plus a **colour pass** with live `brightness`, `contrast`, `saturation`, `gamma` and `scale`. Tested branch: `vr/phase4-headset` at `3bf05cd` |
 
 **Result on the target PC:** 0001–0005 did not move the picture (neither the viewports nor the camera writer's output is the scene camera). **0009 does:** shifting the GPU per-view block gives real parallax; see "Eye-offset experiment: result" in [docs/research/runner-findings.md](../../docs/research/runner-findings.md). The next step is in the [roadmap](../../docs/ROADMAP.md) (Phase 3).
 
 **Patch 0010 on the target PC:** the game shows on a floating screen in the Rift S at 80 fps and the game runs normally. Turning the per-view block for head look broke the sky, the temporal anti-aliasing and the scenery culling; see "Headset: result" in the findings.
+
+**Patch 0011 on the target PC:** head look turns the game's camera with the sky, anti-aliasing and scenery intact, and the colour pass matched the monitor at `contrast = 1.25`, `saturation = 1.45`, `gamma = 1.1`. The tested settings file is [`../vr.example.txt`](../vr.example.txt); `openxr_loader.dll` must sit beside `larp.exe`.

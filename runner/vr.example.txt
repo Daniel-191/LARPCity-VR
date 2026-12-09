@@ -1,0 +1,18 @@
+# LarpCity VR headset settings, read live about twice a second.
+vr = on            # off closes the headset session; the game keeps running
+screen = frame     # room: fixed in the room | head: locked to the head | frame: follows the head without lag
+distance = 2.5     # metres to the screen
+width = fit        # metres, fit (game's field of view), or auto
+height = 0         # metres up (+) or down (-)
+look = game        # game: your head turns the game camera | block: old glitchy way | off
+yaw = 1
+pitch = 1
+roll = 0
+recenter = 1       # change the number to recentre
+srgb = on          # headset image format
+colour = on        # colour controls below (off: plain copy)
+brightness = 0
+contrast = 1.25
+saturation = 1.45
+gamma = 1.1
+scale = 0.5        # headset image size against the game picture
