@@ -1,0 +1,63 @@
+"""Generate an offline eye view from a rectified RGB frame and aligned metric depth.
+
+Example: python scripts/reproject-eye.py frame.png depth.npy right.png --hfov 90 --offset 0.032
+Requires NumPy and Pillow. Depth is camera-forward distance in metres (H x W).
+Use the source camera's horizontal field of view in degrees. Offset is measured
+from the source eye, positive to the right. Output alpha is zero for holes.
+"""
+
+import argparse
+import math
+
+import numpy as np
+from PIL import Image
+
+
+def reproject(rgb, depth, hfov, offset):
+    height, width = rgb.shape[:2]
+    if depth.shape != (height, width):
+        raise ValueError("Depth and colour must have matching dimensions")
+    if depth.dtype.kind not in "fiu":
+        raise ValueError("Depth must contain numeric distances in metres")
+    if not (0 < hfov < 180 and math.isfinite(offset)):
+        raise ValueError("Expected 0 < hfov < 180 and a finite offset")
+    focal_px = width / (2 * math.tan(math.radians(hfov) / 2))
+    output = np.zeros((height, width, 4), dtype=np.uint8)
+    for y, row in enumerate(depth):
+        source = np.flatnonzero(np.isfinite(row) & (row > 0))
+        distances = row[source].astype(np.float64)
+        with np.errstate(over="ignore"):
+            projected = np.rint(source - focal_px * offset / distances)
+        visible = (projected >= 0) & (projected < width)
+        target = projected[visible].astype(np.intp)
+        source = source[visible]
+        # For each destination pixel keep the nearest projected surface.
+        order = np.lexsort((row[source], target))
+        target = target[order]
+        first = np.flatnonzero(np.diff(target, prepend=-1))
+        output[y, target[first], :3] = rgb[y, source[order[first]]]
+        output[y, target[first], 3] = 255
+    return output
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("colour")
+    parser.add_argument("depth", help="NumPy .npy array of aligned metric depth")
+    parser.add_argument("output", help="output PNG path")
+    parser.add_argument("--hfov", type=float, required=True)
+    parser.add_argument("--offset", type=float, required=True)
+    args = parser.parse_args()
+    try:
+        with Image.open(args.colour) as image:
+            rgb = np.asarray(image.convert("RGB"))
+        depth = np.load(args.depth, allow_pickle=False)
+        output = reproject(rgb, depth, args.hfov, args.offset)
+        Image.fromarray(output).save(args.output, format="PNG")
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")
+    print(f"Uncovered pixels: {np.mean(output[:, :, 3] == 0):.2%}")
+
+
+if __name__ == "__main__":
+    main()
