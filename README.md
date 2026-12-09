@@ -94,7 +94,23 @@ A UI callback (VISE menu), a readable camera (VISE sampler, viewport record) and
 - *Alternate-eye rendering.* Offset the camera on even and odd frames. The two eyes then come from different simulation ticks, which fails the same-instant requirement while driving.
 - *True dual rendering.* Re-record the game's scene pass with a second view. This needs deep knowledge of the game renderer's command stream, and it is the only route that gives genuine stereo.
 
-The next step is to clone the GPL runner source at commit `00af3db` and locate the `dlssfg.rs` viewport-record reader and the present path in `larp_gpu::host`. Those are where a fork would add an OpenXR submission and an eye-offset hook.
+### Runner source map (`larpcity/larp` at `00af3db`)
+
+The source was cloned beside this repository, not into it, and checked at the exact commit of the installed build. Paths are relative to the runner repository. RVAs and offsets apply only to the game executable that `larp-game` lists for build 1.0.2.1.
+
+| Role | File and symbol | What it does |
+| --- | --- | --- |
+| Camera record layout | `crates/larp-game/src/hooks.rs`, `struct Viewports` and its 1.0.2.1 entry (`viewports: Some(Viewports { … })`) | `g_frame_viewports_q` sits at image `+0xA94_BBB0`. There are 16 records of `0x730` bytes. The record index is at `+0xA21_0D10` or `+0xA21_0D14`, picked by the thread flags (TLS `+0x12D8`, mask `0x26`). The camera matrix (rows right, up, back, position) is at record `+0xC0`. Near, far, vertical FOV in degrees and aspect are at `+0x6D0` |
+| Camera reader | `apps/larp/src/hooks.rs`, `fn camera()` and `fn camera_source()` | Reads the record on the thread that records the upscaler dispatch and passes it to `larp_hle::dlssfg::set_camera_source`. It is read-only |
+| Camera consumer | `crates/larp-gpu/src/dlssfg.rs`, `pub struct Camera`, `set_camera_source` and `fn dispatched` | Copies the game's depth and motion vectors at its upscaler dispatch, then pairs them with the camera for frame generation. This is the existing per-frame point where depth, motion vectors and camera are all known: the reprojection route's input |
+| Per-thread viewports | `crates/larp-game/src/subrender.rs`, `SlotViewports` (create `0x580_45B0`, refresh `0x249_3310`, size `0x730`), and `apps/larp/src/subrender.rs`, `fn viewports_refresh` | The game's own function that refreshes the render threads' viewports. The runner already detours it, calls the original, then copies whole viewports. It is the same size as a camera record, which suggests the same viewport struct; that is not yet proven. **This is the leading eye-offset hook candidate**: after the original returns, shift the camera position along its right row |
+| Simulation frame ID | `crates/larp-game/src/hooks.rs`, `WatchedRings.live_counter` and `snapshot_counter` (`g_frame_game_tick_count` at `+0xABC_E29C`, render snapshot pointer at `+0xABC_E2A8`) | Game tick counters. The render-side snapshot identifies which simulation tick a frame shows: the same-instant check |
+| Frame hooks | `apps/larp/src/hooks.rs`, `ingame_ticking` (`frame_game_state_ingame_tick_q`, `+0x81_2620`) and `frame_token_posting` (`frame_post_frame_token`) | Each in-game tick, and the start of each render-thread frame |
+| Present | `crates/larp-gpu/src/queue.rs`, `extern "system" fn present` (the game's present call), then `crates/larp-gpu/src/host.rs`, `Host::present` | `Host::present` copies the game's presented texture (`shown`) and overlay planes into the D3D12 swap chain. An OpenXR swapchain submission would go here, beside the window copy |
+| HUD-less colour | `crates/larp-gpu/src/hudless.rs`, `fn presented` | The scene colour without the interface, already copied for frame generation |
+| Monitor captures | `crates/larp-gpu/src/capture.rs` (`LARP_CAPTURE=<folder>`, the F7 key or a file named `now`, `LARP_CAPTURE_FRAMES=<n>`) | Saves presented frames as half-size PNGs. This is the monitor-viewable test output for an eye-offset experiment |
+
+**First fork experiment.** In a runner fork, extend `viewports_refresh` behind an environment variable such as `LARP_EYE_OFFSET_M=0.032`. After the original returns, move the camera position at record `+0xC0` row 3 along row 0, and log the render tick snapshot. Park the car, capture with F7 at `+0.032` and then at `-0.032`, and compare a near windscreen pillar with a distant landmark. If the image does not shift, the renderer reads view matrices derived elsewhere in the `0x730` struct, and the next step is to map those fields. This experiment proves only that one view can be steered. Rendering both eyes for one tick remains the hard part.
 
 ## Development
 
