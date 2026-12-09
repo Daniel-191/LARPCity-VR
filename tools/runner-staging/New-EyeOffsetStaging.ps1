@@ -35,3 +35,4 @@ Copy-Item (Join-Path $PSScriptRoot 'Start-EyeOffset.ps1') $stagingFull -Force
 Copy-Item (Join-Path $PSScriptRoot 'Capture-Now.cmd') $stagingFull -Force
 New-Item -ItemType Directory -Force (Join-Path $stagingFull 'captures'), (Join-Path $stagingFull 'logs') | Out-Null
 Write-Host "Staging ready at $stagingFull. The installed runner was not changed."
+exit 0  # robocopy leaves 1 ("files copied") in $LASTEXITCODE
