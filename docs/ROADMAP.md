@@ -1,0 +1,132 @@
+# Roadmap: Rift S VR for LarpCity
+
+**Goal:** sit in a parked car in LarpCity free roam, wearing a Rift S, and see the city in real 3D: lean towards the dashboard and the windscreen pillar moves against a distant landmark, turn your head and the steering wheel stays centred.
+
+This page is the full plan. Each phase says **why** it matters, **what to do**, and **how we know it's done**. Work top to bottom; a phase usually needs the one before it.
+
+## Where we are now
+
+```
+Phase 0  Foundations                 ██████████  done
+Phase 1  Prove the headset works     █████░░░░░  Rift S detected; cockpit test in headset pending
+Phase 2  Read the game camera        ████░░░░░░  sampler written, not run in game yet
+Phase 3  Find the real scene camera  ██░░░░░░░░  ◀ CURRENT BLOCKER
+Phase 4  Game picture in the headset ░░░░░░░░░░
+Phase 5  Real stereo (two eyes)      ░░░░░░░░░░
+Phase 6  Comfort and controls        ░░░░░░░░░░
+Phase 7  Easy install and release    ░░░░░░░░░░
+```
+
+**The short version:** the VR side (OpenXR, Rift S, stereo camera maths) is built and tested in simulation. The hard part is the game side. LarpCity has no VR support, so we have to patch its runner (`larp.exe`) to (a) move the game camera per eye and (b) send the image to the headset. Our first attempt moved the wrong camera, so finding the *real* scene camera is the next job.
+
+---
+
+## Phase 0 – Foundations ✅ done
+
+What exists today:
+
+| Piece | Where | What it proves |
+| --- | --- | --- |
+| Seated cockpit camera maths | `src/cockpit.c`, `src/seated_view.c` | Two eye views from a car seat + head pose; head look never changes steering |
+| Browser free-roam demo | `Play/Free-Roam.html` (source in `desktop/`) | The camera maths, compiled to WebAssembly, drives a playable walk/drive test |
+| Cockpit replay | `Play/Cockpit-Replay.html` | Left/right eye images side by side for several head poses |
+| OpenXR headset probe | `bin/rift-probe.exe`, `Play/Check-Rift-S.cmd` | Reports the VR runtime, headset name and eye texture sizes |
+| Standalone VR cockpit | `bin/rift-cockpit.exe`, `Play/Run-VR-Cockpit.cmd` | Full OpenXR + D3D11 render loop with head tracking (passes against a simulated runtime) |
+| Runner probe | `runner/probe/` | `larp.exe` uses D3D12 and has **no** stereo/VR path |
+| VISE camera sampler | `vise/rifts_camera.luau` | Can read the game camera's position, rotation and FOV from a menu |
+| Eye-offset experiment | `runner/patches/` | Moving `g_frame_viewports_q` / slot viewports does **not** move the rendered image |
+
+---
+
+## Phase 1 – Prove the headset works 🔶
+
+**Why:** everything later assumes the Rift S runs OpenXR apps on this PC.
+
+- [x] Start the **Meta Quest Link / Oculus** PC app with the Rift S connected, Oculus set as the active OpenXR runtime.
+- [x] Run `Play/Check-Rift-S.cmd`. **Passed on 9 Dec 2026:** runtime `Oculus`, headset `Oculus Rift S`, position + orientation tracking, recommended eye texture 1648×1776.
+- [ ] Run `Play/Try-Stereo-Cubes.cmd`. Expect floating cubes that stay put as you move.
+- [ ] Run `Play/Run-VR-Cockpit.cmd`. Lean sideways: the wheel should slide against the blue road markers. Press **R** to recenter.
+- [ ] File a *Hardware test report* issue with the results.
+
+**Done when:** the VR cockpit renders in the Rift S with correct head tracking and depth.
+
+## Phase 2 – Read the game camera 🔶
+
+**Why:** before we can move the camera, we need its true position in the world to recognise it in memory.
+
+- [ ] Install VISE v0.3.1 (game profile 1.0.2.1) into the runner.
+- [ ] Copy `vise/rifts_camera.luau` into the runner's `bin\scripts\` folder (see README).
+- [ ] In free roam, park the car, run *Rift S VR 0.1 → Sample game camera*, turn the camera, sample again.
+- [ ] Save the two `vise.log` samples (position, yaw, FOV) for Phase 3.
+
+**Done when:** we have the scene camera's world position and rotation for a known spot.
+
+## Phase 3 – Find the real scene camera 🔴 current blocker
+
+**Why:** our eye-offset patch moved camera records the renderer doesn't actually draw from. We need the matrix the scene pass really reads. Details: [research/runner-findings.md](research/runner-findings.md).
+
+- [ ] Write a **read-only** memory scanner (new tool in `runner/`) that lists every 4×4 matrix in `larp.exe` memory whose position matches the Phase 2 sample.
+- [ ] Re-sample after moving the camera; keep only matrices that followed it.
+- [ ] Check the candidates in the runner source: the camera struct the game fills before rendering, or the GPU constant buffer `larp_gpu` uploads.
+- [ ] Retarget the eye-offset patch to the best candidate (new patch `0005`).
+- [ ] Capture at `+0.032` and `-0.032` m with the car parked.
+
+**Done when:** the two captures differ, and a near pillar shifts against a distant landmark in **opposite** directions. That means we can steer one eye.
+
+## Phase 4 – Game picture in the headset (mono) ⬜
+
+**Why:** get *something* into the Rift S early, even flat, to work on tracking, pacing and comfort in parallel with stereo.
+
+- [ ] In the runner fork, start an OpenXR session using the game's D3D12 device (`XR_KHR_D3D12_enable`; the Oculus runtime supports it).
+- [ ] At `Host::present` (`crates/larp-gpu/src/host.rs`), copy the frame into an OpenXR swapchain beside the normal window copy.
+- [ ] Show it first as a large floating screen (quad layer). It's comfortable and needs no camera hook.
+- [ ] Then feed headset rotation into the game camera (Phase 3 hook) so looking around works.
+- [ ] Reuse `src/headset/frame.c`'s logic (same predicted display time for both eyes, skip frames on invalid poses), ported to Rust.
+
+**Done when:** the game shows in the headset and head look turns the in-game view.
+
+## Phase 5 – Real stereo (two eyes) ⬜
+
+**Why:** this is the actual VR. Three routes, cheapest first:
+
+| Route | How | Trade-off |
+| --- | --- | --- |
+| **A. Depth reprojection** (try first) | Make the second eye from depth + motion vectors + camera, which `larp_gpu` already has for DLSS frame generation (`dlssfg.rs`) | Both eyes from one instant, but gaps appear around near objects |
+| **B. Alternate-eye rendering** | Offset the camera left on even frames, right on odd | Easy, but each eye is a different moment; poor while driving |
+| **C. True dual render** | Record the scene pass twice per tick, one per eye | Only real stereo; needs deep knowledge of the game's renderer |
+
+- [ ] Prototype Route A in the fork.
+- [ ] Use per-eye FOV and eye positions from OpenXR (not a fixed 64 mm).
+- [ ] Use `g_frame_game_tick_count` to check both eyes come from the same tick.
+- [ ] Investigate Route C once A works.
+
+**Done when:** the **parked-car test** passes: lean to the dashboard, depth against a distant landmark is correct, steering stays centred while you look around.
+
+## Phase 6 – Comfort and controls ⬜
+
+- [ ] Frame pacing: the Rift S runs at 80 Hz, and the game currently presents about every 19.6 ms (~51 fps). Rely on Oculus ASW, or cap the game to 40 fps for 2:1 reprojection.
+- [ ] Turn off things that make VR sick: motion blur, camera shake, auto-centring in vehicles (`larp_hle::vehicle`).
+- [ ] Put the HUD on its own flat layer at a comfortable distance (HUD-less colour already exists in `hudless.rs`).
+- [ ] Recenter on a key / controller button; remember the seat position.
+- [ ] Map Touch controllers to gamepad input (optional; keyboard/pad is fine at first).
+- [ ] On-foot mode (snap turn, comfort vignette) after driving works.
+
+## Phase 7 – Easy install and release ⬜
+
+- [ ] Publish the runner fork on GitHub (GPL-3.0) instead of keeping patches here.
+- [ ] One `Install-VR.cmd` that backs up `larp.exe` and `launch.ps1`, installs the VR runner + VISE sampler, and one `Uninstall-VR.cmd` that restores them.
+- [ ] A GitHub Release zip containing only our own code and the OpenXR loader, never game files.
+- [ ] GitHub Actions CI to run the C, Node and Rust tests on every PR.
+- [ ] Turn the README's "What works" table into the release notes.
+
+---
+
+## Out of scope
+
+Story missions and online play. Redistributing any game or LarpCity files.
+
+## Open questions
+
+- Is the scene camera a CPU-side struct we can hook, or only a GPU constant buffer? This decides how Phase 3 to Phase 5 work.
+- Can the game render at the Rift S eye resolution (1280×1440 ×2) at a usable frame rate on this machine?
+- Should the runner fork live under this GitHub account or a separate org?

@@ -19,4 +19,4 @@ The pinned toolchain is Rust 1.98.1, and a build takes about a minute. The patch
 | 0003 | Applies the offset at each render-thread frame begin (`frame_token_posting`), including the frame's `g_frame_viewports_q` records |
 | 0004 | Learns each viewport's layout only from a real in-game camera, not a loading screen's identity matrix |
 
-**Result on the target PC:** the game ran stably, but the rendered view did not move. These viewports are not the scene camera; see "Eye-offset experiment: result" in the [main README](../README.md).
+**Result on the target PC:** the game ran stably, but the rendered view did not move. These viewports are not the scene camera; see "Eye-offset experiment: result" in [docs/research/runner-findings.md](../../docs/research/runner-findings.md). The next step is in the [roadmap](../../docs/ROADMAP.md) (Phase 3).

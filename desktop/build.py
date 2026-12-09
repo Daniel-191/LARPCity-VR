@@ -18,4 +18,4 @@ with tempfile.TemporaryDirectory() as temp:
                       ("SIMULATION_JS", (desktop / "simulation.js").read_text()),
                       ("DISPLAY_JS", (desktop / "display.js").read_text())]:
         page = page.replace("/*"+key+"*/", data)
-    (root / "Free-Roam.html").write_text(page)
+    (root / "Play" / "Free-Roam.html").write_text(page)

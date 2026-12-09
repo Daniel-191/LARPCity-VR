@@ -13,10 +13,12 @@ body:
     attributes:
       label: Component
       options:
-        - Desktop free roam (Free-Roam.html)
-        - Cockpit replay (Cockpit-Replay.html)
-        - Rift S headset probe (Check-Rift-S.cmd)
-        - Stereo cubes sample (Try-Stereo-Cubes.cmd)
+        - Desktop free roam (Play/Free-Roam.html)
+        - Cockpit replay (Play/Cockpit-Replay.html)
+        - Standalone VR cockpit (Play/Run-VR-Cockpit.cmd)
+        - Rift S headset check (Play/Check-Rift-S.cmd)
+        - Stereo cubes sample (Play/Try-Stereo-Cubes.cmd)
+        - Runner probe / patches (runner/)
         - VISE camera sampler (rifts_camera.luau)
         - Build scripts / tests
         - Documentation
@@ -42,7 +44,7 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Open Free-Roam.html
+        1. Open Play/Free-Roam.html
         2. Walk to the car and press E
         3. ...
     validations:

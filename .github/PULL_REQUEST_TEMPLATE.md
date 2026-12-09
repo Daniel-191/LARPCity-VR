@@ -16,6 +16,7 @@
 
 - [ ] `node tests/desktop_test.cjs`
 - [ ] `python tests/desktop_browser.py <chromium>`
+- [ ] `scripts\test-windows.cmd` (Windows: builds everything and runs the C, Node and Rust tests)
 - [ ] Tested on real headset hardware (say which below)
 - [ ] Not applicable (docs only)
 

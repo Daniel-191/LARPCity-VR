@@ -2,7 +2,7 @@
 rem Builds the cockpit, probe and C regressions into build\ with MSVC (bin\ is left untouched),
 rem then runs the C, Node and Rust tests. Needs Visual Studio with the C++ x64 tools.
 setlocal
-pushd "%~dp0" || exit /b 1
+pushd "%~dp0.." || exit /b 1
 set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 for /f "usebackq delims=" %%I in (`"%vswhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "vs=%%I"
 if not defined vs (echo Visual Studio C++ x64 tools not found.& popd & exit /b 1)
@@ -17,7 +17,7 @@ build\cockpit_test.exe || goto fail
 cl /nologo /std:c11 /W3 /Ivendor\include /Isrc src\seated_view.c tests\seated_test.c /Fo:build\ /Fe:build\seated_test.exe || goto fail
 build\seated_test.exe || goto fail
 node tests\desktop_test.cjs || goto fail
-cargo test --release --manifest-path tools\larp-vr-probe\Cargo.toml || goto fail
+cargo test --release --manifest-path runner\probe\Cargo.toml || goto fail
 echo All Windows build checks passed.
 popd
 exit /b 0

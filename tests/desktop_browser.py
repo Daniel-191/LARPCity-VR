@@ -8,7 +8,7 @@ with sync_playwright() as pw:
     page = browser.new_page()
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    page.goto((Path(__file__).resolve().parents[1] / "Free-Roam.html").as_uri())
+    page.goto((Path(__file__).resolve().parents[1] / "Play" / "Free-Roam.html").as_uri())
     page.wait_for_function("document.querySelector('#status').textContent === 'On foot'")
     page.keyboard.press("e")
     assert page.evaluate("state.mode") == "walk"

@@ -19,12 +19,16 @@ Thanks for your interest in helping. This is a small, experimental community pro
 
 ## Development setup
 
+See the [development guide](docs/DEVELOPMENT.md) for the folder map, architecture and every build/test command. The quick ones:
+
 | Goal | Command (from the repository root) |
 | --- | --- |
+| Build everything and run all tests (Windows) | `scripts\test-windows.cmd` |
 | Driving sequence and bundled camera tests | `node tests/desktop_test.cjs` |
 | Browser control tests (needs Playwright) | `python tests/desktop_browser.py /path/to/chromium` |
 | Rebuild the desktop page (Zig 0.13.0) | `python desktop/build.py /path/to/zig` |
-| Rebuild the Windows probe | `build.cmd` in an x64 Visual Studio Developer Command Prompt |
+
+Check the [roadmap](docs/ROADMAP.md) to see which phase is in progress before picking up work.
 
 ## Pull request workflow
 

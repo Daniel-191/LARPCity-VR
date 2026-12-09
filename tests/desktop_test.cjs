@@ -13,7 +13,7 @@ step(["s"],120);assert(state.car.speed<0);
 step([" "],60);assert(state.car.speed===0);assert.equal(interact(state),"");
 assert.equal(state.mode,"walk");assert(doorDistance(state)<1e-8);assert.equal(state.walker.yaw,heading);
 `,{assert});
-const page=fs.readFileSync(path.join(root,"Free-Roam.html"),"utf8");
+const page=fs.readFileSync(path.join(root,"Play","Free-Roam.html"),"utf8");
 const wasm=new WebAssembly.Module(Buffer.from(page.match(/const cameraBytes="([^"]+)"/)[1],"base64"));
 const instance=new WebAssembly.Instance(wasm,{wasi_snapshot_preview1:{random_get:()=>0}});
 instance.exports._initialize();

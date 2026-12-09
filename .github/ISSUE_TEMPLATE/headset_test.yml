@@ -12,8 +12,9 @@ body:
       label: Which test did you run?
       multiple: true
       options:
-        - Check-Rift-S.cmd
-        - Try-Stereo-Cubes.cmd
+        - Play/Check-Rift-S.cmd
+        - Play/Try-Stereo-Cubes.cmd
+        - Play/Run-VR-Cockpit.cmd
         - VISE camera sampler
         - Other
     validations:
