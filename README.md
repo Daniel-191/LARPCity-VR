@@ -110,7 +110,31 @@ The source was cloned beside this repository, not into it, and checked at the ex
 | HUD-less colour | `crates/larp-gpu/src/hudless.rs`, `fn presented` | The scene colour without the interface, already copied for frame generation |
 | Monitor captures | `crates/larp-gpu/src/capture.rs` (`LARP_CAPTURE=<folder>`, the F7 key or a file named `now`, `LARP_CAPTURE_FRAMES=<n>`) | Saves presented frames as half-size PNGs. This is the monitor-viewable test output for an eye-offset experiment |
 
-### Eye-offset experiment (built, awaiting an in-game run)
+### Eye-offset experiment: result (9 December 2026, target PC, game build 1.0.2.1)
+
+**The rendered view did not move.** The run used branch `vr/eye-offset-experiment`, commit `3599727`, installed into the real runner with backups; see "Experimental install" below.
+
+What the run showed:
+- The game's slot-viewport refresh (`0x249_3310`) is **not called per frame** in game. The hook therefore moved to the render thread's frame begin (`frame_token_posting` in `apps/larp/src/hooks.rs`). That fires every frame and logs the game tick.
+- It reached the two `g_frame_viewports_q` records in use and up to 10 slot viewports.
+- The two records' layout was learnt from a non-identity camera: camera at `+0xC0`, view matrices at `+0x40` and `+0x140`, no composite matrix found. Their camera sat at about (0.4, −2.3, 1.8), near the world origin, while the player was out in the city. These records do not hold the live scene camera at frame begin.
+- With the car parked, the offset file was switched through 0, +0.25, −0.25, +0.032, −0.032 and back to 0 while the game ran. The log confirms each change at a known game tick.
+- The +0.25 m and −0.25 m captures are geometrically identical: the car does not move against the distant billboard pole. The log's per-frame count also reports 0 viewports moved while an offset was set.
+- The game stayed stable throughout.
+
+**Conclusion.** Neither `g_frame_viewports_q` nor the slot viewports is the camera the scene pass reads, at least at render-frame begin with frame generation off. The record that `dlssfg` reads describes the upscaler's view, not necessarily the scene's.
+
+**Next step.** Find the live scene camera. The VISE camera sampler gives its world position, and a read-only external memory scan of the running `larp.exe` can then list every rigid 4×4 matrix at that position. Those are the candidate camera structs to hook instead.
+
+### Experimental install on the target PC
+
+At the user's request, the experiment is installed into the real runner:
+- `bin\larp.exe` is replaced. The original is `bin\larp.exe.official-v1.2.4`, SHA-256 `81C9…F897`.
+- `bin\launch.ps1` has three added lines that set `LARP_EYE_OFFSET_FILE`, `LARP_CAPTURE` and `LARP_FRAME_GENERATION=off`. The original is `bin\launch.ps1.official-v1.2.4`.
+- The offset is read live from `vr-experiment\eye-offset.txt` (metres, 0 = off). Captures go to `vr-experiment\captures`.
+- `Restore-Official-LarpCity.cmd` in the runner folder puts both originals back.
+
+### Eye-offset experiment: design
 
 The experiment is on branch `vr/eye-offset-experiment` of the local runner clone, commit `62b5889`. It is a local experiment that will not be proposed upstream. It adds `apps/larp/src/eyeoffset.rs` and one call in `apps/larp/src/subrender.rs`, `viewports_refresh`. With `LARP_EYE_OFFSET_M=<metres>` set, it works on the render threads' slot viewports each time the game refreshes them:
 - It moves the camera at `+0xC0` along its right row.
