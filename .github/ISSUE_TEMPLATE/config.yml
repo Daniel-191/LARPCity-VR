@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/Daniel-191/LARPCity-VR/security/advisories/new
+    url: https://github.com/Daniel-191/Turnfield/security/advisories/new
     about: Please report security issues privately, not as a public issue.
   - name: Rights or takedown concern
     url: https://docs.github.com/en/site-policy/content-removal-policies/dmca-takedown-policy

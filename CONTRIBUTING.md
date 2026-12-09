@@ -1,4 +1,4 @@
-# Contributing to LarpCity VR
+# Contributing to Turnfield
 
 Thanks for your interest in helping. This is a small, experimental community project, so clear and focused contributions are the most useful.
 

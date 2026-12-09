@@ -15,7 +15,7 @@ Only the latest release on `main` receives security fixes while the project is p
 
 Use GitHub's private reporting instead:
 
-1. Go to the [Security tab](https://github.com/Daniel-191/LARPCity-VR/security).
+1. Go to the [Security tab](https://github.com/Daniel-191/Turnfield/security).
 2. Click **Report a vulnerability**.
 3. Describe the issue, the affected file or component, and steps to reproduce.
 
@@ -36,4 +36,4 @@ Out of scope:
 
 ## For users
 
-Only download releases from this repository's [Releases page](https://github.com/Daniel-191/LARPCity-VR/releases). Builds shared elsewhere, such as on Discord or file-hosting sites, are not official and may be tampered with.
+Only download releases from this repository's [Releases page](https://github.com/Daniel-191/Turnfield/releases). Builds shared elsewhere, such as on Discord or file-hosting sites, are not official and may be tampered with.

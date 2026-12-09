@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        LarpCity VR targets **offline free roam only**. Requests for story missions or online play are out of scope.
+        Turnfield targets **offline free roam only**. Requests for story missions or online play are out of scope.
   - type: textarea
     id: problem
     attributes:

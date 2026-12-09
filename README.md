@@ -2,7 +2,7 @@
   <img src="docs/branding/project-icon.png" width="112" height="112" alt="">
 </p>
 
-<h1 align="center">LARPCity VR</h1>
+<h1 align="center">Turnfield</h1>
 
 <p align="center"><strong>Head-tracked LarpCity free roam for the Oculus Rift S.</strong></p>
 
@@ -40,7 +40,7 @@ Connect your **Oculus Rift S** and open the **Meta Quest Link** (Oculus) PC app.
 
 You need 64-bit Windows, Git with your name and email configured, Rust installed through rustup, and Visual Studio 2022 C++ Build Tools with the Windows SDK. The runner pins Rust 1.98.1.
 
-[Download this repository](https://github.com/Daniel-191/LARPCity-VR/archive/refs/heads/main.zip), extract it, then open PowerShell in the extracted folder. The commands below clone the runner into a new sibling folder, apply this project's patches in order and build `larp.exe`.
+[Download the Turnfield source](https://github.com/Daniel-191/Turnfield/archive/refs/heads/main.zip), extract it, then open PowerShell in the extracted folder. The commands below clone the runner into a new sibling folder, apply Turnfield's patches in order and build `larp.exe`.
 
 ```powershell
 $projectDir = (Get-Location).Path
@@ -86,6 +86,6 @@ Run `series-x.cmd` from the **copied installation**, enter offline free roam, an
 - [Roadmap](docs/ROADMAP.md)
 - [In-game headset test results](docs/research/runner-findings.md#headset-result-9-december-2026)
 - [Contributing](CONTRIBUTING.md) and [development guide](docs/DEVELOPMENT.md)
-- [Report an issue](https://github.com/Daniel-191/LARPCity-VR/issues/new/choose) or [report a security concern privately](SECURITY.md)
+- [Report an issue](https://github.com/Daniel-191/Turnfield/issues/new/choose) or [report a security concern privately](SECURITY.md)
 
-LARPCity VR is an independent community project. Game and runner files are obtained separately. Project code is licensed under the [GNU GPL v3.0](LICENSE). The bundled loader uses the [OpenXR SDK licence](vendor/share/doc/openxr/LICENSE).
+Turnfield is an independent community project. Game and runner files are obtained separately. Project code is licensed under the [GNU GPL v3.0](LICENSE). The bundled loader uses the [OpenXR SDK licence](vendor/share/doc/openxr/LICENSE).
