@@ -110,7 +110,36 @@ The source was cloned beside this repository, not into it, and checked at the ex
 | HUD-less colour | `crates/larp-gpu/src/hudless.rs`, `fn presented` | The scene colour without the interface, already copied for frame generation |
 | Monitor captures | `crates/larp-gpu/src/capture.rs` (`LARP_CAPTURE=<folder>`, the F7 key or a file named `now`, `LARP_CAPTURE_FRAMES=<n>`) | Saves presented frames as half-size PNGs. This is the monitor-viewable test output for an eye-offset experiment |
 
-**First fork experiment.** In a runner fork, extend `viewports_refresh` behind an environment variable such as `LARP_EYE_OFFSET_M=0.032`. After the original returns, move the camera position at record `+0xC0` row 3 along row 0, and log the render tick snapshot. Park the car, capture with F7 at `+0.032` and then at `-0.032`, and compare a near windscreen pillar with a distant landmark. If the image does not shift, the renderer reads view matrices derived elsewhere in the `0x730` struct, and the next step is to map those fields. This experiment proves only that one view can be steered. Rendering both eyes for one tick remains the hard part.
+### Eye-offset experiment (built, awaiting an in-game run)
+
+The experiment is on branch `vr/eye-offset-experiment` of the local runner clone, commit `62b5889`. It is a local experiment that will not be proposed upstream. It adds `apps/larp/src/eyeoffset.rs` and one call in `apps/larp/src/subrender.rs`, `viewports_refresh`. With `LARP_EYE_OFFSET_M=<metres>` set, it works on the render threads' slot viewports each time the game refreshes them:
+- It moves the camera at `+0xC0` along its right row.
+- At the first refresh, it finds every matrix in the `0x730` struct that is the camera's inverse (a view matrix) or the camera times a perspective projection (a composite), in row or column form. It logs their offsets.
+- It rewrites those matrices to match the moved camera, and logs the game tick (`g_frame_game_tick_count`).
+
+The hook is active only while the runner's extra recording threads are on, as they are by default.
+
+Verified on the target PC:
+- The pinned Rust 1.98.1 toolchain builds the runner (`cargo build --release -p larp`, about 1 minute).
+- All 70 tests of the `larp` app pass, including 3 new ones. These check the matrix detection and confirm that a moved camera keeps its view and projection consistent.
+
+Not yet run in game.
+
+The staging copy is separate from the installed runner, which is only read:
+
+```powershell
+cd <runner clone>; cargo build --release -p larp
+.\tools\runner-staging\New-EyeOffsetStaging.ps1 -LarpExe <runner clone>\target\release\larp.exe -Staging <staging folder>
+```
+
+The script copies `bin\`, `mods\`, `data\`, the 6.8 GB `cache\`, `game-dir.txt` and `options.ini`, then puts the experimental `larp.exe` into the copy. Delete the staging folder to undo it. [`Start-EyeOffset.ps1`](tools/runner-staging/Start-EyeOffset.ps1) starts the game with frame generation off and captures in `captures\<offset>\`. [`Capture-Now.cmd`](tools/runner-staging/Capture-Now.cmd) saves the next frame by creating the runner's `now` file. A plain release build has no F7 capture key, and F7 also toggles first person.
+
+What to look for:
+- **The log reports a derived layout and the two captures differ:** a near windscreen pillar shifts against a distant landmark, by opposite amounts at `+0.032` and `-0.032`. Then one view can be steered. The next step is rendering both eyes for the same tick.
+- **The log reports no layout:** the slot camera is not a rigid matrix, so the struct needs mapping by hand.
+- **There is a layout but the picture does not move:** the scene camera comes from another copy, such as the `g_frame_viewports_q` record or a constant buffer, and the hook point must move there.
+
+This experiment proves only that one view can be steered. Rendering both eyes for one tick remains the hard part.
 
 ## Development
 
