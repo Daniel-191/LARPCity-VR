@@ -1,94 +1,79 @@
-<h1 align="center">LARPCity VR</h1>
+# LARPCity VR
 
-<p align="center"><strong>Head-tracked LarpCity free roam on the Oculus Rift S</strong></p>
+Experimental headset support for **offline LarpCity free roam** on Windows. The Oculus Rift S shows the game on a floating 2D screen, and turning your head moves the in-game camera.
 
-<p align="center">
-  <a href="#current-status">Current status</a> ·
-  <a href="#try-the-demos">Try the demos</a> ·
-  <a href="#gameplay-captures">Gameplay</a> ·
-  <a href="docs/ROADMAP.md">Roadmap</a>
-</p>
-
-![Third-person LarpCity gameplay showing a sports car on a sunlit, tree-lined street](docs/media/free-roam-driving.jpg)
+[Current status](#current-status) · [Install and run](#install-and-run) · [Roadmap](docs/ROADMAP.md) · [Report an issue](https://github.com/Daniel-191/LARPCity-VR/issues/new/choose)
 
 ## Current status
 
-**The game runs on a floating 2D screen inside the Rift S.** Turn your head and the in-game camera looks around. The experiment has been tested in offline free roam on Windows.
-
-| Feature | Where it stands |
+| Feature | What to expect |
 | --- | --- |
-| Head tracking | Looking left, right, up or down turns the game's camera. In third person, the camera still orbits the character. |
-| Gameplay controls | Use keyboard and mouse. Rift S Touch controllers are unsupported for gameplay. |
-| 3D depth and leaning | The game sends the same picture to both eyes. Stereo depth and leaning around the cockpit are still in development. |
-| Availability | The in-game prototype requires a custom runner build. The browser demo and headset checks are ready to try from this repo. |
+| Game view | A flat screen inside the Rift S. Both eyes see the same game image. |
+| Head tracking | Look left, right, up or down to turn the game camera. In third person it still orbits your character. |
+| Controls | Use the keyboard and mouse for gameplay. Rift S Touch controllers are unsupported. |
+| Depth and leaning | Stereoscopic 3D and leaning around the cockpit are still in development. |
+| Hardware tested | Oculus Rift S, Windows and an NVIDIA GPU, using the LarpCity v1.2.4 runner. |
 
-**Next milestone is stereo depth.** The first test is to lean in the driver's seat and see the dashboard shift against the street outside. [Follow the roadmap](docs/ROADMAP.md).
+The next milestone is a stereo view from the driver's seat, with the dashboard shifting against the street outside as you lean. [See the roadmap](docs/ROADMAP.md).
 
-## Try the demos
+## Install and run
 
-[**Download the ZIP**](https://github.com/Daniel-191/LARPCity-VR/archive/refs/heads/main.zip), extract it, then open the `Play` folder. The demos use their own test scenes and work without a LarpCity installation.
+The in-game prototype currently requires **building the runner from source**. Start with a working **LarpCity v1.2.4 NVIDIA installation** and your own game files.
 
-### Without a headset
+### 1. Set up the headset
 
-Open [`Play/Free-Roam.html`](Play/Free-Roam.html) from the extracted folder. Walk to the orange car's driver door and press **E** to get in.
+Connect your **Oculus Rift S** and open the **Meta Quest Link** (Oculus) PC app. In **Settings → General**, set Oculus as the active **OpenXR Runtime**. Confirm the headset shows as connected before launching the game.
 
-| Action | Controls |
-| --- | --- |
-| Walk or drive | **W A S D** |
-| Look around | Drag the mouse or use the **arrow keys** |
-| Enter or exit the car | **E** by the driver's door, or while stopped |
-| Brake | **Space** |
-| Lean or recenter | **J / L** to lean, **R** to recenter |
+### 2. Build the patched runner
 
-Open [`Play/Cockpit-Replay.html`](Play/Cockpit-Replay.html) to compare the left and right eye views as the driver's head moves.
+You need 64-bit Windows, Git with your name and email configured, Rust installed through rustup, and Visual Studio 2022 C++ Build Tools with the Windows SDK. The runner pins Rust 1.98.1.
 
-### With a Rift S
+[Download this repository](https://github.com/Daniel-191/LARPCity-VR/archive/refs/heads/main.zip), extract it, then open PowerShell in the extracted folder. The commands below clone the runner into a new sibling folder, apply this project's patches in order and build `larp.exe`.
 
-1. On 64-bit Windows 10 or 11, connect the Rift S and open the **Meta Quest Link** (Oculus) PC app. In **Settings → General**, set Oculus as the active **OpenXR Runtime**.
-2. Run [`Play/Check-Rift-S.cmd`](Play/Check-Rift-S.cmd) to confirm the runtime sees your headset. It saves its results as `Play/rift-report.txt`.
-3. Run [`Play/Try-Stereo-Cubes.cmd`](Play/Try-Stereo-Cubes.cmd) to check tracking in a simple scene, then close it.
-4. Run [`Play/Run-VR-Cockpit.cmd`](Play/Run-VR-Cockpit.cmd). Lean sideways and watch the orange cross shift against the far blue post. With the console focused, press **R** to recenter or **Q** to quit.
+```powershell
+$projectDir = (Get-Location).Path
+$runnerSource = Join-Path (Split-Path $projectDir -Parent) 'larp-runner-src'
+$patches = Get-ChildItem (Join-Path $projectDir 'runner\patches') -Filter '*.patch' |
+    Sort-Object Name | Select-Object -ExpandProperty FullName
 
-If the check reports that the runtime is unavailable (`-51`), make sure the Meta app is running and Oculus is set as the active OpenXR runtime. You can share the result through the [hardware test form](https://github.com/Daniel-191/LARPCity-VR/issues/new?template=headset_test.yml).
+if (Test-Path -LiteralPath $runnerSource) { throw "Use a new folder for $runnerSource" }
+git clone https://github.com/larpcity/larp.git $runnerSource
+if ($LASTEXITCODE -ne 0) { throw 'Runner clone failed' }
+Set-Location -LiteralPath $runnerSource -ErrorAction Stop
+git switch -c rift-s-prototype 00af3db
+if ($LASTEXITCODE -ne 0) { throw 'Runner checkout failed' }
+git am @patches
+if ($LASTEXITCODE -ne 0) { throw 'Applying the runner patches failed' }
+cargo build --release -p larp
+```
 
-## Gameplay captures
+The build produces `target\release\larp.exe` inside `larp-runner-src`. [Runner patch notes](runner/patches/README.md)
 
-These screenshots show the desktop game feed from offline free roam. The GIF is a short time-lapse assembled from consecutive captures of traffic passing a parked van.
+### 3. Install it into a separate game setup
 
-<p align="center">
-  <a href="docs/media/free-roam-on-foot.jpg"><img src="docs/media/free-roam-on-foot.jpg" width="48%" alt="Player on foot beside several vehicles at a city intersection"></a>
-  <a href="docs/media/free-roam-traffic.gif"><img src="docs/media/free-roam-traffic.gif" width="48%" alt="Three-second time-lapse of traffic passing a parked white van in LarpCity"></a>
-</p>
+1. In File Explorer, make a separate copy of your working **LarpCity installation folder**. This is the folder containing both `series-x.cmd` and `bin`.
+2. In the copy, replace `bin\larp.exe` with the executable you built. Put this repository's [`bin/openxr_loader.dll`](bin/openxr_loader.dll) beside it.
+3. Copy [`runner/vr.example.txt`](runner/vr.example.txt) into the root of the copied installation and rename it to `vr.txt`. Keep `vr = on` and `look = game` for the first launch.
+4. In the copied installation, open `bin\launch.ps1` in a text editor. Add these lines directly below the line that sets `$env:LARP_TRAINER`.
 
-## Build the in-game prototype
+   ```powershell
+   $env:LARP_VR_FILE = Join-Path $here 'vr.txt'
+   $env:LARP_FRAME_GENERATION = 'off'
+   ```
 
-The Rift S integration uses an experimental build of the separate LarpCity runner. The tested setup used LarpCity v1.2.4 with an NVIDIA GPU. Build instructions, settings and test results are available here.
+### 4. Launch and try head look
 
-- [Build the patched runner](runner/patches/README.md)
-- [Use the tested headset settings](runner/vr.example.txt)
-- [Read the in-game test results and setup notes](docs/research/runner-findings.md#headset-result-9-december-2026)
+Run `series-x.cmd` from the **copied installation**, enter offline free roam, and put on the Rift S. You should see the game in the headset. Turn your head and check that the game camera follows.
 
-<details>
-<summary>Sample the game camera with VISE</summary>
+- **The headset stays blank.** Check the active OpenXR runtime, confirm the loader DLL is beside the patched executable, and verify that the copied launcher points to `vr.txt`. Look in `logs/play.log` in the copied installation for VR messages.
+- **Recenter the view.** Face forward and increase the `recenter` number in `vr.txt`. The runner reads changes while it runs.
+- **Turn the headset output off.** Set `vr = off` in `vr.txt`. To return to your regular setup, use the launcher in your original installation.
 
-1. With VISE v0.3.1 and game profile 1.0.2.1, copy [`vise/rifts_camera.luau`](vise/rifts_camera.luau) into the `scripts` folder next to `larp.exe`.
-2. Park in free roam. Press **F4** or **Insert** and choose **Extensions & Custom Menus → Rift S VR 0.2 → Sample game camera**. The turn and tilt actions move the camera before taking a reading.
-3. Check `vise.log` next to `larp.exe`. To remove the sampler, delete `rifts_camera.luau` and restart the game.
+## Project links
 
-</details>
+- [Roadmap](docs/ROADMAP.md)
+- [In-game headset test results](docs/research/runner-findings.md#headset-result-9-december-2026)
+- [Contributing](CONTRIBUTING.md) and [development guide](docs/DEVELOPMENT.md)
+- [Report an issue](https://github.com/Daniel-191/LARPCity-VR/issues/new/choose) or [report a security concern privately](SECURITY.md)
 
-## Contribute
-
-Have a Rift S? Run the headset check and share your results. Remove personal paths and usernames from logs before posting. [Hardware test form](https://github.com/Daniel-191/LARPCity-VR/issues/new?template=headset_test.yml) · [Report a bug](https://github.com/Daniel-191/LARPCity-VR/issues/new?template=bug_report.yml).
-
-For code and documentation contributions, see the [contributing guide](CONTRIBUTING.md) and [development guide](docs/DEVELOPMENT.md). Report security issues privately using [SECURITY.md](SECURITY.md).
-
-## Credits and licence
-
-LARPCity VR is an independent community project. Game and runner files are obtained separately. Keep game binaries, extracted assets, keys and firmware out of contributions.
-
-- Project code is licensed under the [GNU GPL v3.0](LICENSE).
-- The bundled OpenXR headers, loader and Khronos sample use the [OpenXR SDK licence](vendor/share/doc/openxr/LICENSE).
-- The optional camera sampler uses the menu bridge from your own [VISE v0.3.1](https://github.com/letilav0/VISE/tree/v0.3.1) installation.
-
-For rights concerns, see [GitHub's takedown process](https://docs.github.com/en/site-policy/content-removal-policies/dmca-takedown-policy).
+LARPCity VR is an independent community project. Game and runner files are obtained separately. Project code is licensed under the [GNU GPL v3.0](LICENSE). The bundled loader uses the [OpenXR SDK licence](vendor/share/doc/openxr/LICENSE).
