@@ -6,7 +6,7 @@ Built around one driving test: reverse the car, look over your shoulder, and kee
 <p align="center"><a href="#quick-start">Quick start</a> · <a href="#controls">Controls</a> · <a href="#rift-s-and-vise">Rift S and VISE</a> · <a href="#development">Development</a> · <a href="#distribution-and-rights">Distribution and rights</a></p>
 
 > [!IMPORTANT]
-> **v0.3.0 is a playable desktop prototype.** You can walk, drive and preview stereo in a standalone practice yard. Rendering the game world into the Rift S is the next integration milestone. The project targets offline free roam only. Story missions and online play are outside its scope.
+> **v0.4.0 adds a standalone Windows OpenXR cockpit for the Rift S.** You can walk, drive and preview stereo in a standalone practice yard. Rendering the game world into the Rift S is the next integration milestone. The project targets offline free roam only. Story missions and online play are outside its scope.
 
 ## Quick start
 
@@ -29,12 +29,19 @@ For a closer look at the camera geometry, open **[Cockpit-Replay.html](Cockpit-R
 | **R** | Level the view | Recenter head-look and lean |
 | **Stereo** | Toggle side-by-side views | Toggle side-by-side views |
 
+## Standalone VR cockpit
+
+With the Rift S ready in your PC VR software, extract the complete project and run **[Run-VR-Cockpit.cmd](Run-VR-Cockpit.cmd)** from a writable folder. The application uses the active OpenXR runtime. Keep its console focused for keyboard controls. Sit facing forward at startup. Press **R** to reset the seat centre or **Q** to exit.
+
+Look through the orange windscreen outline at the blue road markers. Lean sideways: the wheel should shift against the distant marker, with the scene staying fixed as you turn your head. The first accepted projection layer prints a confirmation in the console. If runtime startup fails, the console stays open with the failing operation or stage. The cockpit is a stationary synthetic scene; the interactive drive remains available in the desktop page.
+
 ## Rift S and VISE
 
 | Component | What it does today | Verification |
 | --- | --- | --- |
 | Desktop free roam | Uses the C cockpit camera, compiled to WebAssembly, to calculate both eye views | Walk, enter, reverse, look, stop and exit tested in Chromium |
 | Windows x64 headset probe | Reports the active OpenXR runtime, headset name and recommended eye texture sizes | Cross-compiled. Physical Rift S test pending |
+| Standalone VR cockpit | Draws a parked wireframe cockpit using D3D11 and two OpenXR eye swapchains | Windows x64 build checked. Frame submission tested with a simulated runtime. Physical headset test pending |
 | VISE camera sampler | Reads game camera position, rotation and field of view on demand | Validated against VISE v0.3.1 and game profile 1.0.2.1. Live runner test pending |
 | In-game VR | Planned first scene is the view from a parked car | Requires a verified way to render both eyes at the same simulation time |
 
@@ -67,7 +74,17 @@ The [cockpit camera](src/cockpit.c) takes a vehicle seat pose and two OpenXR eye
 | Check the driving sequence and bundled camera | `node tests/desktop_test.cjs` |
 | Exercise browser controls with Playwright installed | `python tests/desktop_browser.py /path/to/chromium` |
 | Rebuild the standalone desktop page with Zig 0.13.0 | `python desktop/build.py /path/to/zig` |
+| Rebuild the Windows cockpit | Run `build-cockpit.cmd` in an x64 Visual Studio Developer Command Prompt with the Windows SDK |
 | Rebuild the Windows probe | Run `build.cmd` in an x64 Visual Studio Developer Command Prompt |
+
+The [headset frame loop](src/headset/frame.c) obtains both eye poses for the same predicted display time, composes them with the seat anchor and submits the images as a projection layer. Frames with invalid pose flags or a runtime instruction to skip rendering end with zero layers. The [D3D11 scene](src/headset/graphics.c) and [session lifecycle](src/headset/main.c) are separate from the camera math.
+
+Run the simulated frame-sequence regression from the repository root on a system with a C11 compiler:
+
+```sh
+cc -std=c11 -Ivendor/include src/headset/frame.c src/cockpit.c src/seated_view.c tests/headset_frame_test.c -lm -o /tmp/rift-frame-test
+/tmp/rift-frame-test
+```
 
 **Roadmap.** First, confirm headset detection and in-game camera sampling on the target PC. Then verify that the runner can supply independent left- and right-eye images for one simulation frame. The first in-headset acceptance test is a parked car: lean towards the dashboard, check depth against a distant landmark, and turn your head while the steering stays centred.
 
@@ -80,7 +97,7 @@ Contributions and hardware test reports are welcome. Read [CONTRIBUTING.md](CONT
 > [!WARNING]
 > **Keep proprietary game and platform materials out of this repository.** This applies to commits, pull requests, release archives, issue attachments and download links. Do not submit game executables, extracted assets, audio, maps, decrypted packages, console firmware, keys, or instructions for bypassing access controls. Share a minimal reproduction, version numbers and relevant log lines instead.
 
-The v0.3.0 project contains the prototype, its synthetic practice yard, diagnostic tools and the third-party OpenXR components listed below. It includes **no GTA VI game files** and does not distribute the LarpCity runner. Users are responsible for obtaining any separately required software through authorised channels and complying with its terms.
+The v0.4.0 project contains the prototype, its synthetic practice yard, diagnostic tools and the third-party OpenXR components listed below. It includes **no GTA VI game files** and does not distribute the LarpCity runner. Users are responsible for obtaining any separately required software through authorised channels and complying with its terms.
 
 This is an independent community project. Rockstar Games, Take-Two Interactive, Meta, Khronos and the VISE maintainers have no stated affiliation with or endorsement of it. Product and trademark names identify the intended software and hardware. Their use here grants no rights to the underlying games, brands or assets.
 

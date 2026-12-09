@@ -1,7 +1,9 @@
 # --- Build output ---
+# bin/ is tracked: it ships the prebuilt probe, cockpit and OpenXR loader.
 /build/
 /out/
-/bin/
+/target/
+/staging/
 /obj/
 zig-cache/
 .zig-cache/
@@ -12,6 +14,9 @@ zig-out/
 *.ilk
 *.exp
 *.wasm.map
+seated_test
+/bin/*.exp
+/bin/*.lib
 
 # --- Generated reports / logs ---
 rift-report.txt
@@ -59,3 +64,7 @@ desktop.ini
 *.bin.dec
 game-files/
 dumps/
+
+# --- Local runner diagnostics: never commit ---
+larp-vr-report.txt
+captures/
