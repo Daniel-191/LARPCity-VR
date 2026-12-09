@@ -1,6 +1,14 @@
-# LarpCity Rift S VR · 0.2
+# LarpCity Rift S VR · 0.3
 
 Offline free roam on Windows x64, targeting Daniel’s Oculus Rift S and LarpCity community runner. Story missions are outside scope. This checkpoint contains a headset probe, a standalone stereo sample, a VISE camera reader and reusable seated recenter math. The game and headset are still independent.
+
+## Play the v0.3 desktop prototype
+
+Open **Free-Roam.html** directly in a desktop browser. Walk forward to the orange car's driver door with W, then press E to enter. W accelerates, S slows the car and then reverses it, A/D steer, and Space brakes. Drag or use arrow keys to look around. J/L lean sideways while seated. R centres your view and E exits alongside the stopped car. Stereo shows a separate image for each simulated eye.
+
+The yard is a synthetic camera test scene. The vehicle uses simple kinematics; cones and buildings are visual landmarks. Camera poses, seat height and eye spacing are fixtures. The simulated eye pair runs through the project's C cockpit code compiled to WebAssembly. The HTML embeds its runtime and assets so it can run offline. Real game rendering and Rift S tracking still need integration.
+
+Project checkpoint: v0.3.0. For development, edit desktop/simulation.js (movement), desktop/camera.c (pose adapter) or desktop/display.js (input and drawing). Regenerate the single-file page with `python desktop/build.py /path/to/zig` using Zig 0.13.0. Run `node tests/desktop_test.cjs` to check the driving sequence and compiled camera. Run `python tests/desktop_browser.py /path/to/chromium` with Playwright installed to exercise the browser controls.
 
 ## Parked-car camera checkpoint
 
@@ -19,7 +27,7 @@ The v0.2.0 checkpoint is a local Git commit and tag. Remaining integration work 
 
 ## Development handoff
 
-The archive contains a Git working tree on main, with tags v0.1.0 and v0.2.0. Keep future changes in this project. The headset probe is src/probe.c. Rebuild with build.cmd in an x64 Visual Studio Developer Command Prompt. src/seated_view.c converts each eye from OpenXR reference space into a recentered seated space, retaining eye separation and height changes. Call it only with valid tracked poses and normalized quaternions. Its axes are still OpenXR axes. The game-space scale, axes, cockpit anchor and camera ownership need on-device validation.
+The archive contains a Git working tree on main, with tags v0.1.0, v0.2.0 and v0.3.0. Keep future changes in this project. The headset probe is src/probe.c. Rebuild with build.cmd in an x64 Visual Studio Developer Command Prompt. src/seated_view.c converts each eye from OpenXR reference space into a recentered seated space, retaining eye separation and height changes. Call it only with valid tracked poses and normalized quaternions. Its axes are still OpenXR axes. The game-space scale, axes, cockpit anchor and camera ownership need on-device validation.
 
 Verification completed in the development workspace: cross-compiled the x64 Windows probe, checked its executable and DLL imports, ran the seated transform test, validated the Luau against the pinned VISE native profile, and exercised the menu through the real v0.3.1 bridge with mocked host calls. Windows loading, Rift S runtime behavior and the in-game menu require a machine test.
 

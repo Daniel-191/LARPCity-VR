@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LarpCity · Free-roam prototype</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111a20;color:#f0f2e7;font:16px system-ui,sans-serif}main{max-width:1300px;margin:auto;padding:20px}header,footer,.bar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}h1{font-size:clamp(22px,4vw,36px);margin:0;letter-spacing:-.04em}header{margin-bottom:14px}canvas{display:block;width:100%;height:min(65vh,680px);background:#9ec6d2;cursor:grab;touch-action:none}button{border:1px solid #58666a;color:inherit;background:#253339;padding:8px 12px;border-radius:5px;cursor:pointer;font:inherit}button:hover,button:focus-visible{background:#374d52}.bar{padding:12px;background:#233037}#prompt{color:#ffe9b9}footer{font-size:14px;color:#c8d2ce;padding:14px 0}output{font-variant-numeric:tabular-nums}kbd{color:#fff;font-weight:bold}#err{color:#ffd29f}
+</style><main><header><h1>LarpCity <span style="font-weight:400">/ Free roam</span></h1><output id="status">Loading camera…</output></header>
+<canvas aria-label="Interactive driving practice yard" tabindex="0"></canvas><div class="bar"><strong id="prompt">Walk towards the driver’s door</strong><div><button id="action">Enter / exit (E)</button> <button id="center">Recenter (R)</button> <button id="stereo" aria-pressed="false">Stereo off</button> <button id="reset">Reset</button></div></div>
+<footer><span><kbd>WASD</kbd> walk / drive &nbsp; · &nbsp; <kbd>J / L</kbd> lean &nbsp; · &nbsp; <kbd>Space</kbd> brake &nbsp; · &nbsp; Drag to look or use arrow keys</span><span>Desktop simulation · 0.3</span></footer><p id="err" role="alert"></p></main>
+<script>const cameraBytes="/*CAMERA_BYTES*/";
+/*SIMULATION_JS*/
+/*DISPLAY_JS*/
+</script></html>
