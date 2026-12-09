@@ -2,7 +2,7 @@
 
 ## Our pledge
 
-We want Turnfield to be a welcoming project for everyone, regardless of age, background, identity, experience level or the hardware they own. We pledge to act in ways that keep this community open, friendly and harassment-free.
+We want Leonida VR to be a welcoming project for everyone, regardless of age, background, identity, experience level or the hardware they own. We pledge to act in ways that keep this community open, friendly and harassment-free.
 
 ## Expected behaviour
 

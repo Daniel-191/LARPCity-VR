@@ -1,4 +1,4 @@
-# Turnfield headset settings, read live about twice a second.
+# Leonida VR headset settings, read live about twice a second.
 vr = on            # off closes the headset session; the game keeps running
 screen = frame     # room: fixed in the room | head: locked to the head | frame: follows the head without lag
 distance = 2.5     # metres to the screen

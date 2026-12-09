@@ -28,7 +28,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Turnfield version
+      label: Leonida VR version
       placeholder: e.g. v0.3.0 or commit SHA
     validations:
       required: true
