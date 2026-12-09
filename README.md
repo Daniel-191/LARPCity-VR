@@ -6,7 +6,7 @@ Built around one driving test: reverse the car, look over your shoulder, and kee
 <p align="center"><a href="#quick-start">Quick start</a> · <a href="#controls">Controls</a> · <a href="#rift-s-and-vise">Rift S and VISE</a> · <a href="#development">Development</a> · <a href="#distribution-and-rights">Distribution and rights</a></p>
 
 > [!IMPORTANT]
-> **v0.4.0 adds a standalone Windows OpenXR cockpit for the Rift S.** You can walk, drive and preview stereo in a standalone practice yard. Rendering the game world into the Rift S is the next integration milestone. The project targets offline free roam only. Story missions and online play are outside its scope.
+> **v0.5.0 checks whether the LarpCity runner can render the game in stereo. It cannot yet.** LarpCity v1.2.4 has no interface for setting a per-eye camera or for rendering one simulation tick twice; see [Runner findings](#runner-findings-v050). The standalone OpenXR cockpit and the desktop practice yard from v0.4.0 are unchanged. The project targets offline free roam only. Story missions and online play are outside its scope.
 
 ## Quick start
 
@@ -40,10 +40,11 @@ Look through the orange windscreen outline at the blue road markers. Lean sidewa
 | Component | What it does today | Verification |
 | --- | --- | --- |
 | Desktop free roam | Uses the C cockpit camera, compiled to WebAssembly, to calculate both eye views | Walk, enter, reverse, look, stop and exit tested in Chromium |
-| Windows x64 headset probe | Reports the active OpenXR runtime, headset name and recommended eye texture sizes | Cross-compiled. Physical Rift S test pending |
-| Standalone VR cockpit | Draws a parked wireframe cockpit using D3D11 and two OpenXR eye swapchains | Windows x64 build checked. Frame submission tested with a simulated runtime. Physical headset test pending |
-| VISE camera sampler | Reads game camera position, rotation and field of view on demand | Validated against VISE v0.3.1 and game profile 1.0.2.1. Live runner test pending |
-| In-game VR | Planned first scene is the view from a parked car | Requires a verified way to render both eyes at the same simulation time |
+| Windows x64 headset probe | Reports the active OpenXR runtime, headset name and recommended eye texture sizes | Builds with MSVC 2026 on the target PC. There the Meta Horizon runtime returned `-51` (runtime unavailable) because the headset software was not running. Physical Rift S test pending |
+| Standalone VR cockpit | Draws a parked wireframe cockpit using D3D11 and two OpenXR eye swapchains | Builds with MSVC 2026 on the target PC. Frame submission passes against a simulated runtime there. Physical headset test pending |
+| Runner interface probe | A read-only Rust tool that reports the runner build, graphics backend, extension points and stereo markers | Run against LarpCity v1.2.4 on the target PC |
+| VISE camera sampler | Reads game camera position, rotation and field of view on demand | Validated against VISE v0.3.1 and game profile 1.0.2.1. Not installed on the target PC yet, so the live runner test is still pending |
+| In-game VR | Planned first scene is the view from a parked car | Blocked: the runner exposes no stereo render path (see below) |
 
 <details>
 <summary><strong>Run the Windows headset checks</strong></summary>
@@ -65,6 +66,36 @@ The sampler targets **VISE v0.3.1** with **game profile 1.0.2.1**. It expects th
 
 </details>
 
+## Runner findings (v0.5.0)
+
+Checked on the target PC on 9 December 2026 against **LarpCity v1.2.4 Windows NVIDIA**, built from commit `00af3db`. The `larp.exe` SHA-256 matched `BUILD.txt`. No runner source is installed locally. The runner is published under GPL-3.0 at `github.com/larpcity/larp`. Evidence comes from the installed files, PE export tables, strings in `larp.exe` and `logs/play.log`. To reproduce it, run the probe below.
+
+| Question | Answer for this build | Evidence |
+| --- | --- | --- |
+| What runs the game? | `larp.exe`, a Rust runner that runs the Xbox Series build natively on Windows with high-level emulation of system calls | Crate names in the log and strings: `larp_hle`, `larp_gpu`, `larp_loader`. The log reports the console profile `Xbox Series X` |
+| Graphics backend | **Direct3D 12**, not D3D11 | `larp.exe` exports only `D3D12SDKPath` and `D3D12SDKVersion`. The Agility SDK is in `bin/D3D12/`. The log reports `larp_gpu::host: swap chain: presenting to a window`, plus DLSS and FSR on DX12 |
+| Who renders the scene? | The game's own renderer. Its GPU commands and shaders are translated to D3D12 by `larp_gpu` | Log lines for shader translation, `shader-replace` and the DXIL validator |
+| Who owns the render targets? | `larp_gpu`. It owns the host swap chain and the translated title resources, and copies the HUD-less colour for frame generation | `larp_gpu::host` (swap chain) and `larp_gpu::hudless` in the log |
+| Where are camera pose and projection set? | Inside the game's code. The runner only **reads** the game's "viewport record" (matrix, near, far, FOV) to feed DLSS and MVFG frame generation | Strings `crates\larp-gpu\src\dlssfg.rs`, `slfg.rs`, `DLSSG.CameraViewToClip` and `no hook for this build (the title's viewport records)`. Nothing is exported |
+| Camera hooks that do exist | Mouse 1:1 camera input, auto-centre in vehicles and the first-person selector. All three change gameplay input or camera mode, not the render projection | `larp_hle::mousehook`, `larp_hle::vehicle` and the `camera selector` strings |
+| Native mod interface | `mods/*.dll` are loaded and get only `DllMain`. `larp.exe` exports no API to them | `larp::mods: mod loaded`. `worldsmith.dll` exports only `DllMain` and `ws_notice` |
+| VISE 0.3.1 interface | Plugins export `vise_plugin_init`. `vise-menu.asi` adds menu registration and `vise-luau.asi` adds Luau and UI dispatch. Game natives can be called from Luau | Export tables. None of them sets a per-eye projection or renders the scene twice |
+| Frame capture | `LARP_CAPTURE`, `LARP_CAPTURE_FRAMES` and `LARP_CAPTURE_WORLD` save PNGs of single frames | Strings in `larp.exe`. Not yet exercised |
+| Stereo or VR path | **None.** No `openxr`, `openvr`, multiview, view-instancing or eye strings. The only `stereo` hit is the Opus audio decoder's `silk\stereo.rs` | Probe string scan |
+
+**What is missing.** Both of these must happen inside the runner (`larp_gpu`/`larp_hle`) or the game renderer, and this build exposes neither:
+1. A hook that replaces the view and projection of the game's main scene camera before it records its frame.
+2. A way to record and render that frame twice, once per eye, for the same simulation tick.
+
+A UI callback (VISE menu), a readable camera (VISE sampler, viewport record) and the final desktop image (swap chain) each prove only that one capability.
+
+**Candidate routes, in order of effort:**
+- *Depth-based reprojection inside a runner fork.* `larp_gpu` already has, for each frame, the depth, motion vectors, HUD-less colour and the camera matrices it gives DLSS frame generation. A fork could synthesise the second eye from those. Both eyes would come from one simulation instant, but parallax near a windscreen pillar would show disocclusion gaps. This is not genuine stereo, though it is the smallest step that could reach a headset.
+- *Alternate-eye rendering.* Offset the camera on even and odd frames. The two eyes then come from different simulation ticks, which fails the same-instant requirement while driving.
+- *True dual rendering.* Re-record the game's scene pass with a second view. This needs deep knowledge of the game renderer's command stream, and it is the only route that gives genuine stereo.
+
+The next step is to clone the GPL runner source at commit `00af3db` and locate the `dlssfg.rs` viewport-record reader and the present path in `larp_gpu::host`. Those are where a fork would add an OpenXR submission and an eye-offset hook.
+
 ## Development
 
 The [cockpit camera](src/cockpit.c) takes a vehicle seat pose and two OpenXR eye poses. Each eye keeps its own position and field of view when the driver turns or recenters. The [desktop simulation](desktop/simulation.js) owns vehicle movement separately, so a glance out the side window cannot change the steering input.
@@ -76,6 +107,10 @@ The [cockpit camera](src/cockpit.c) takes a vehicle seat pose and two OpenXR eye
 | Rebuild the standalone desktop page with Zig 0.13.0 | `python desktop/build.py /path/to/zig` |
 | Rebuild the Windows cockpit | Run `build-cockpit.cmd` in an x64 Visual Studio Developer Command Prompt with the Windows SDK |
 | Rebuild the Windows probe | Run `build.cmd` in an x64 Visual Studio Developer Command Prompt |
+| Build everything into `build\` and run all C, Node and Rust tests (leaves `bin\` untouched) | `test-windows.cmd` (finds Visual Studio itself) |
+| Probe the installed runner for render and camera interfaces (read-only) | `cargo run --release --manifest-path tools/larp-vr-probe/Cargo.toml -- --out larp-vr-report.txt` |
+
+The [runner probe](tools/larp-vr-probe/src/main.rs) defaults to `%LOCALAPPDATA%\CNF-Larp-Community`, or takes the runner folder (or its `bin`) as an argument. It reads files only and never starts or injects into `larp.exe`. Its report is ignored by Git because it contains machine details.
 
 The [headset frame loop](src/headset/frame.c) obtains both eye poses for the same predicted display time, composes them with the seat anchor and submits the images as a projection layer. Frames with invalid pose flags or a runtime instruction to skip rendering end with zero layers. The [D3D11 scene](src/headset/graphics.c) and [session lifecycle](src/headset/main.c) are separate from the camera math.
 
@@ -86,7 +121,7 @@ cc -std=c11 -Ivendor/include src/headset/frame.c src/cockpit.c src/seated_view.c
 /tmp/rift-frame-test
 ```
 
-**Roadmap.** First, confirm headset detection and in-game camera sampling on the target PC. Then verify that the runner can supply independent left- and right-eye images for one simulation frame. The first in-headset acceptance test is a parked car: lean towards the dashboard, check depth against a distant landmark, and turn your head while the steering stays centred.
+**Roadmap.** Done in v0.5.0: the runner was checked for a stereo render interface and has none (see [Runner findings](#runner-findings-v050)). Next, confirm headset detection with the Meta Horizon software running, and sample the in-game camera with VISE. Then prototype the reprojected second eye in a GPL fork of the runner, and look for a true dual-render hook. The first in-headset acceptance test is a parked car: lean towards the dashboard, check depth against a distant landmark, and turn your head while the steering stays centred.
 
 ## Contributing
 
@@ -97,7 +132,7 @@ Contributions and hardware test reports are welcome. Read [CONTRIBUTING.md](CONT
 > [!WARNING]
 > **Keep proprietary game and platform materials out of this repository.** This applies to commits, pull requests, release archives, issue attachments and download links. Do not submit game executables, extracted assets, audio, maps, decrypted packages, console firmware, keys, or instructions for bypassing access controls. Share a minimal reproduction, version numbers and relevant log lines instead.
 
-The v0.4.0 project contains the prototype, its synthetic practice yard, diagnostic tools and the third-party OpenXR components listed below. It includes **no GTA VI game files** and does not distribute the LarpCity runner. Users are responsible for obtaining any separately required software through authorised channels and complying with its terms.
+The v0.5.0 project contains the prototype, its synthetic practice yard, diagnostic tools and the third-party OpenXR components listed below. It includes **no GTA VI game files** and does not distribute the LarpCity runner. Users are responsible for obtaining any separately required software through authorised channels and complying with its terms.
 
 This is an independent community project. Rockstar Games, Take-Two Interactive, Meta, Khronos and the VISE maintainers have no stated affiliation with or endorsement of it. Product and trademark names identify the intended software and hardware. Their use here grants no rights to the underlying games, brands or assets.
 

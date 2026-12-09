@@ -2,7 +2,7 @@
 # bin/ is tracked: it ships the prebuilt probe, cockpit and OpenXR loader.
 /build/
 /out/
-/target/
+target/
 /staging/
 /obj/
 zig-cache/

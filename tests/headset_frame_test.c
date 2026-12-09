@@ -9,7 +9,8 @@ static int phase, acquired, ready, releases, draws, layers, head_locations;
 static int visible=1, tracked=1, fail_eye=-1;
 static XrTime display_time=100;
 static XrSwapchain current;
-static XrViewStateFlags valid=XR_VIEW_STATE_POSITION_VALID_BIT|XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+/* OpenXR declares these bits as static const objects, which MSVC C rejects in a static initializer. */
+#define VALID_VIEW_FLAGS (XR_VIEW_STATE_POSITION_VALID_BIT|XR_VIEW_STATE_ORIENTATION_VALID_BIT)
 
 XrResult xrWaitFrame(XrSession s,const XrFrameWaitInfo *i,XrFrameState *f){
     (void)s;(void)i;assert(phase==0);phase=1;f->predictedDisplayTime=++display_time;f->shouldRender=visible;return XR_SUCCESS;
@@ -19,7 +20,7 @@ XrResult xrBeginFrame(XrSession s,const XrFrameBeginInfo *i){
 }
 XrResult xrLocateViews(XrSession s,const XrViewLocateInfo *i,XrViewState *state,uint32_t cap,uint32_t *n,XrView *v){
     (void)s;assert(phase==2 && visible && cap==2 && i->displayTime==display_time);
-    *n=2;state->viewStateFlags=tracked?valid:0;
+    *n=2;state->viewStateFlags=tracked?VALID_VIEW_FLAGS:0;
     for(int j=0;j<2;j++){
         v[j].pose=(XrPosef){{0,0,0,1},{2+(j?.032f:-.032f),3,4}};
         v[j].fov=(XrFovf){-.8f,.8f,.7f,-.7f};

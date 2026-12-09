@@ -1,0 +1,12 @@
+[package]
+name = "larp-vr-probe"
+version = "0.5.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Read-only check of which render, camera and plugin interfaces a LarpCity runner build exposes for stereo VR"
+publish = false
+
+[dependencies]
+
+[profile.release]
+opt-level = 2
