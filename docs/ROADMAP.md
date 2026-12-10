@@ -15,6 +15,7 @@ Phase 4  Game picture in the headset ██████████  done: float
 Phase 5  Real stereo (two eyes)      ██████░░░░  route A works with limits; route C ◀ NEXT
 Phase 6  Comfort and controls        ░░░░░░░░░░
 Phase 7  Easy install and release    ░░░░░░░░░░
+Phase 8  Recording and more headsets ░░░░░░░░░░
 ```
 
 **The short version:** the VR side (OpenXR, Rift S, stereo camera maths) is built and tested in simulation. The hard part is the game side. LarpCity has no VR support, so we have to patch its runner (`larp.exe`) to (a) move the game camera per eye and (b) send the image to the headset. Phase 3 found the camera the scene is really drawn with (a per-view constant block on the GPU side) and shifting it gives true parallax, Phase 4 put the game picture into the Rift S with head look through the game's own camera, and Phase 5's first route gives each eye its own picture from the game's depth. It still feels like a 3D screen, so the next job is drawing a real view per eye.
@@ -123,6 +124,13 @@ What exists today:
 - [ ] A GitHub Release zip containing only our own code and the OpenXR loader, never game files.
 - [ ] GitHub Actions CI to run the C, Node and Rust tests on every PR.
 - [ ] Turn the README's "What works" table into the release notes.
+
+## Phase 8 – Recording and more headsets ⬜
+
+**Why:** let people share what they see in VR, and let players without a Rift S use the mod.
+
+- [ ] **Record from the headset's point of view.** Save what the player sees (one eye, or a stabilised view) to a video file, with an option to also show it in a desktop window for streaming. A key toggles recording on and off.
+- [ ] **Support a wide range of VR headsets.** Stay on standard OpenXR with no Rift S assumptions: read refresh rate, eye resolution, FOV and IPD from the runtime, and handle other controllers. Test with SteamVR, Meta Quest (Link / Air Link), Windows Mixed Reality and Virtual Desktop, and list the tested headsets in the README.
 
 ---
 
